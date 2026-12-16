@@ -1,0 +1,20 @@
+# =====================================================================
+# ODPlatform 项目配置（PEP 621 标准格式）
+# 依赖列表不要手改：用 uv add / uv remove，它会同时更新 uv.lock。
+# =====================================================================
+
+[project]
+name = "odplatform"     # 项目名：安装，发布和代码里 import 都用它
+version = "0.1.0"       # 版本号只写道这里，代码通过importlib.metadata读取
+description = "ODPlatform: 通用的视觉平台(目标检测优先)"
+readme = "README.md"
+authors = [
+    { name = "Azurekite", email = "sx12101184@qq.com" }
+]
+requires-python = ">=3.12,<3.13"  # 锁定3.12：深度学习依赖树很敏感，全员用同一个版本
+dependencies = []
+
+# 打包工具：un init 按你的uv版本生成，不要手动改
+[build-system]
+requires = ["uv_build>=0.13.14,<0.14.0"]
+build-backend = "uv_build"

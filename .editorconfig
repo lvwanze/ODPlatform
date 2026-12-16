@@ -1,0 +1,18 @@
+root = true
+
+# 所有文件默认使用 UTF-8、LF、4 空格缩进，并在末尾保留一个换行
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+# YAML、JSON、TOML 与 Markdown 使用 2 空格缩进
+[*.{yaml,yml,json,toml,md}]
+indent_size = 2
+
+# Markdown 中行尾两个空格用于表示换行，不能自动删除
+[*.md]
+trim_trailing_whitespace = false

@@ -1,0 +1,23 @@
+# Python 运行时生成的字节码缓存，删除后会自动重建
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# uv 虚拟环境与 Python 构建产物，都是本地生成的，不随源码提交
+/.venv/
+/build/
+/dist/
+
+# pytest 与 ruff 的本地缓存，运行测试或检查时会自动重建
+.pytest_cache/
+.ruff_cache/
+
+# 编辑器与操作系统自动生成的本地配置或缓存，因人因机器而异
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# 课堂演示脚本目录，保留在本地随时重跑，但不纳入版本库
+/playground/

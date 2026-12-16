@@ -1,0 +1,57 @@
+# AGENTS.md：ODPlatform 开发规则
+
+本文件写给在这个仓库里工作的所有人，包括 AI 编程助手（Claude Code、Codex、Cursor 等）。
+AI 助手开始工作前会读取本文件，所以规则要写得具体、可执行，并说明理由。
+每完成一步，把新形成的约定补进对应章节。
+
+## 1. 项目概况
+
+- ODPlatform 是通用视觉平台，第一个任务是目标检测。
+- 项目名、包名 `odplatform`，代码在 `src/odplatform/`，测试在 `tests/`。
+- 每个阶段的任务需求在 `docs/requirements/`，重要设计决定在 `docs/adr/`。动手前先读对应的需求文档。
+
+## 2. 环境与命令：只用 uv
+
+| 做什么 | 命令 |
+| --- | --- |
+| 安装、同步依赖 | `uv sync` |
+| 运行测试 | `uv run pytest` |
+| 代码检查 | `uv run ruff check` |
+| 格式化 | `uv run ruff format` |
+| 添加运行依赖 | `uv add <包名>` |
+| 添加开发依赖 | `uv add --dev <包名>` |
+| 删除依赖 | `uv remove <包名>` |
+
+禁止：
+
+- `pip install`、`uv pip install`、`python -m pip`：它们不更新 `pyproject.toml` 和 `uv.lock`，别人的电脑上装不出同样的环境。
+- 手动编辑 `uv.lock`，或手动编辑 `pyproject.toml` 里的依赖列表。
+- 生成 `requirements.txt`。本项目以 `pyproject.toml` 加 `uv.lock` 为准。
+
+## 3. 代码规则
+
+1. 业务代码只放在 `src/odplatform/` 下；测试放在 `tests/` 下，文件名以 `test_` 开头。
+2. 代码里直接 import 的第三方包，必须是用 `uv add` 声明过的依赖；不能因为“某个依赖顺带装了它”就直接用。
+3. 公开的函数和类要写类型标注和中文文档字符串（Google 风格）。
+4. 标识符（变量名、函数名、类名）用英文；注释、文档字符串和面向用户的提示用中文。
+5. 不加文件头注释（作者、日期、修改记录、文件路径）：这些信息由 git 记录，手写的很快会过时。文件开头只写一段模块文档字符串，说明这个文件负责什么。
+
+## 4. 完成一项改动之前
+
+按顺序执行，三项全部通过才算完成：
+
+```bash
+uv run ruff format
+uv run ruff check
+uv run pytest
+```
+
+- 不许为了让检查通过而删除测试、跳过测试或关闭检查规则。确实需要时，先说明原因，等人确认。
+- **给定的验收测试文件不许修改**：教学约定中，测试就是接口规格。实现必须让测试通过，而不是改测试迁就实现。
+- 新功能必须带测试，功能代码和它的测试放在同一次提交里。
+
+## 5. 提交信息
+
+- 格式：`类型(范围): 说明`，例如 `feat(paths): 工作区定位`。
+- 类型：`feat` 新功能、`fix` 修复、`refactor` 重构、`test` 测试、`docs` 文档、`build` 构建与依赖、`chore` 杂项。
+- 一次提交只做一件事。

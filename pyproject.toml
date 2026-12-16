@@ -18,3 +18,52 @@ dependencies = []
 [build-system]
 requires = ["uv_build>=0.13.14,<0.14.0"]
 build-backend = "uv_build"
+
+# 开发依赖：只在开发，测试的时候需要，部署时uv sync --no-dev 不安装他们
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+# ---------------------------------------------------------------------
+# ruff：代码检查（uv run ruff check）+ 格式化（uv run ruff format）
+# ---------------------------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle：基础代码风格
+    "F",       # pyflakes：未使用的导入、未定义的名字等真错误
+    "I",       # isort：导入语句排序
+    "B",       # bugbear：常见陷阱，例如可变对象当默认参数
+    "UP",      # pyupgrade：改用 Python 3.12 的写法
+    "SIM",     # 可以写得更简单的地方
+    "PTH",     # 路径一律用 pathlib，不用 os.path 拼字符串
+    "T20",     # 禁止 print：输出走日志或命令行框架
+    "RUF",     # ruff 自有规则
+]
+ignore = [
+    "E501",    # 行宽交给格式化器处理；中文注释、长字符串不强行折行
+    "RUF001",  # 以下三条会把中文全角标点（逗号、冒号、括号等）
+    "RUF002",  #   当作“容易和英文符号混淆的字符”报错，
+    "RUF003",  #   中文项目里必须关闭
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["odplatform"]
+
+# ---------------------------------------------------------------------
+# pytest：测试（uv run pytest）
+# ---------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = [
+    "-ra",                      # 结尾汇总每个跳过、失败用例的原因
+    "--strict-markers",         # 用了未声明的标记直接报错，防止拼写错误
+    "--strict-config",          # 配置项写错直接报错
+    "--import-mode=importlib",  # pytest 官方推荐新项目使用的导入方式
+]
+xfail_strict = true             # 标记为“预期失败”的用例意外通过，也算失败

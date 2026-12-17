@@ -11,6 +11,7 @@
 """
 
 import sys
+
 import click
 
 from odplatform import __version__

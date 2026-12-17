@@ -36,3 +36,7 @@ class OdpError(Exception):
         super().__init__(message)
         self.message = message
         self.hint = hint
+
+
+class WorkspaceError(OdpError):
+    """找不到工作区，或者工作区不存在"""

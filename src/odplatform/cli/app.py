@@ -10,6 +10,7 @@
 - 其他异常是程序缺陷，原样抛出，保留完整堆栈。
 """
 
+import importlib
 import sys
 
 import click
@@ -17,12 +18,33 @@ import click
 from odplatform import __version__
 from odplatform.common.errors import ExitCode, OdpError
 
+# 子命令登记表：命令名 -> "模块:对象"。
+# 子命令用到时才导入（按需导入）：启动更快，而且某个子命令的模块坏了，只有它不可用。
+LAZY_COMMANDS: dict[str, str] = {
+    "init": "odplatform.cli.init_cmd:init_cmd",
+}
+
 
 class OdpGroup(click.Group):
-    """odp的命令组：我在click的基础上统一处理错误和推出码"""
+    """odp 的命令组：按需导入子命令，统一处理错误和退出码。"""
+
+    def list_commands(self, ctx: click.Context) -> list[str]:
+        """列出全部子命令：直接注册的，加上登记表里的。"""
+        return sorted({*super().list_commands(ctx), *LAZY_COMMANDS})
+
+    def get_command(self, ctx: click.Context, name: str) -> click.Command | None:
+        """按名字取子命令；登记表里的子命令在这里才真正导入。"""
+        command = super().get_command(ctx, name)
+        if command is not None or name not in LAZY_COMMANDS:
+            return command
+        module_name, attr = LAZY_COMMANDS[name].split(":")
+        try:
+            return getattr(importlib.import_module(module_name), attr)
+        except Exception as exc:  # 隔离：坏掉的子命令只影响它自己
+            return _broken_command(name, exc)
 
     def main(self, *args, **kwargs):
-        """运行命令，把各类错误转换成统一的输出和推出码"""
+        """运行命令，并把各类错误转换成统一的输出和退出码。"""
         # standalone_mode=False：让 click 把异常交给我们处理，而不是自己打印后退出
         kwargs.pop("standalone_mode", None)
         try:
@@ -40,16 +62,26 @@ class OdpGroup(click.Group):
         sys.exit(result if isinstance(result, int) else ExitCode.OK)
 
 
+def _broken_command(name: str, exc: Exception) -> click.Command:
+    """子命令导入失败时的替身：列表里照常显示，执行时报告原因。"""
+
+    @click.command(name=name, help=f"（不可用：{exc}）")
+    def broken() -> None:
+        raise OdpError(
+            f"子命令 {name} 加载失败：{exc}", hint="这是程序缺陷，请把这条信息反馈给开发者"
+        )
+
+    return broken
+
+
 def show_error(exc: OdpError) -> None:
-    """把用户能处理的错误写到标准错误：一行说明，一行提示"""
+    """把用户能处理的错误写到标准错误：一行说明，一行提示。"""
     click.echo(click.style("错误：", fg="red", bold=True) + exc.message, err=True)
     if exc.hint:
         click.echo(click.style("提示：", fg="cyan") + exc.hint, err=True)
 
 
-# 定义一个命令组，所有的子命令都挂在它的下面
-# 自动提供--version，我们给他一个短名字-V.这里的help_option_names让-h --help生效
-@click.group(context_settings={"help_option_names": ["-h", "--help"]})
+@click.group(cls=OdpGroup, context_settings={"help_option_names": ["-h", "--help"]})
 @click.version_option(
     __version__, "-V", "--version", prog_name="odp", message="%(prog)s %(version)s"
 )

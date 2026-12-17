@@ -15,6 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from odplatform.common.errors import WorkspaceError
+from odplatform.common.fileio import atomic_write_text
 
 MARKER = "odp-workspace.yaml"  # 标记文件名
 ENV_HOME = "ODP_HOME"  # 显式指定工作区的环境变量
@@ -102,7 +103,7 @@ def init_workspace(root: Path | None = None) -> tuple[Path, list[str]]:
     created: list[str] = []
     marker = root / MARKER
     if not marker.exists():
-        marker.write_text(MARKER_TEMPLATE, encoding="utf-8")  # 此刻还没有统一的读写模块，先直接写入
+        atomic_write_text(marker, MARKER_TEMPLATE)  # 落盘只走 fileio
         created.append(MARKER)
     for name in WORKSPACE_DIRS:
         folder = root / name

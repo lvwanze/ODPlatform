@@ -14,6 +14,7 @@ authors = [
 requires-python = ">=3.12,<3.13"  # 锁定3.12：深度学习依赖树很敏感，全员用同一个版本
 dependencies = [
     "click>=8.5.1",
+    "pyyaml>=6.0.5",
 ]
 
 # 命令行的的入口：安装后虚拟环境会多一个odp命令，它调用odplatform.cli模块里面的cli

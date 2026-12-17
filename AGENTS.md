@@ -40,6 +40,7 @@ AI 助手开始工作前会读取本文件，所以规则要写得具体、可�
 8. 路径一律通过 `odplatform.common.paths` 取得（`get_workspace()`、`runs_dir()` 等），不写 `Path("runs/...")` 这样的相对路径，也不自己拼工作区里的目录。新子命令写在 `src/odplatform/cli/` 下，在 `cli/app.py` 的 `LAZY_COMMANDS` 中登记（按需导入）。
 9. 依赖方向：命令行 → 功能模块 → 基础层 `odplatform.common`。基础层只依赖自己（和根包 `odplatform`），不依赖命令行；只有命令行自己可以导入命令行。`tests/test_architecture.py` 会检查。
 10. 会变成目录名的名称（数据集名、阶段名等）一律先用 `odplatform.common.naming.check_name` 检查；不合法就报错，不悄悄改名。运行编号只用 `new_run_id()` 生成，不自己拼时间字符串。
+11. 读写文件一律通过 `odplatform.common.fileio`：整文件写入用原子写入（`atomic_write_text`、`write_json`、`write_yaml`），增长型记录用 JSON Lines（`append_jsonl`），表格用 `append_csv_row`，人写的配置用 `read_yaml`。不直接 `open(...).write(...)`。程序不改写人写的配置文件。
 
 ## 4. 完成一项改动之前
 

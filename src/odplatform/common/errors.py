@@ -44,3 +44,11 @@ class WorkspaceError(OdpError):
 
 class InvalidNameError(OdpError):
     """名称不符合命名规则。"""
+
+
+class ConfigError(OdpError):
+    """人写的配置文件有问题：语法错误，重复的键，顶层不是映射等。"""
+
+
+class FileFormatError(OdpError):
+    """程序生成的数据文件损坏或者格式不对，例如写一半被终端"""

@@ -39,6 +39,7 @@ AI 助手开始工作前会读取本文件，所以规则要写得具体、可�
 7. 用户能自己处理的错误，抛 `OdpError` 的子类，写清说明（发生了什么）和提示（怎么改）。业务代码里不调用 `sys.exit`，失败一律用异常表达。
 8. 路径一律通过 `odplatform.common.paths` 取得（`get_workspace()`、`runs_dir()` 等），不写 `Path("runs/...")` 这样的相对路径，也不自己拼工作区里的目录。新子命令写在 `src/odplatform/cli/` 下，在 `cli/app.py` 的 `LAZY_COMMANDS` 中登记（按需导入）。
 9. 依赖方向：命令行 → 功能模块 → 基础层 `odplatform.common`。基础层只依赖自己（和根包 `odplatform`），不依赖命令行；只有命令行自己可以导入命令行。`tests/test_architecture.py` 会检查。
+10. 会变成目录名的名称（数据集名、阶段名等）一律先用 `odplatform.common.naming.check_name` 检查；不合法就报错，不悄悄改名。运行编号只用 `new_run_id()` 生成，不自己拼时间字符串。
 
 ## 4. 完成一项改动之前
 

@@ -40,3 +40,7 @@ class OdpError(Exception):
 
 class WorkspaceError(OdpError):
     """找不到工作区，或者工作区不存在"""
+
+
+class InvalidNameError(OdpError):
+    """名称不符合命名规则。"""

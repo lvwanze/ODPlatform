@@ -23,6 +23,7 @@ from odplatform.common.logs import setup_logging
 # 子命令用到时才导入（按需导入）：启动更快，而且某个子命令的模块坏了，只有它不可用。
 LAZY_COMMANDS: dict[str, str] = {
     "init": "odplatform.cli.init_cmd:init_cmd",
+    "runs": "odplatform.cli.runs_cmd:runs",
 }
 
 

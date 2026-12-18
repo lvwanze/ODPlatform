@@ -52,3 +52,7 @@ class ConfigError(OdpError):
 
 class FileFormatError(OdpError):
     """程序生成的数据文件损坏或者格式不对，例如写一半被终端"""
+
+
+class RunNotFoundError(OdpError):
+    """按引用编号找不到运行，或者匹配到多个"""

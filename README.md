@@ -14,8 +14,42 @@
 git clone <仓库地址> ODPlatform
 cd ODPlatform
 uv sync                      # 按 uv.lock 创建 .venv 并安装全部依赖（含开发依赖）
-uv run pytest                # 运行测试
+uv run odp --version         # 输出：odp 0.1.0
+uv run odp init              # 补齐工作区（创建 runs/），并记录一次运行
+uv run odp runs list         # 查看运行记录
 ```
+
+## 日常命令
+
+| 做什么 | 命令 |
+| --- | --- |
+| 查看命令帮助 | `uv run odp --help` |
+| 创建或补齐工作区 | `uv run odp init [目录]` |
+| 查看运行记录 | `uv run odp runs list`、`uv run odp runs show <运行编号>` |
+| 显示更多 / 更少过程信息 | `uv run odp -v ...` / `uv run odp -q ...` |
+| 运行测试 | `uv run pytest` |
+| 代码检查 / 格式化 | `uv run ruff check` / `uv run ruff format` |
+| 添加依赖 | `uv add <包名>`（开发依赖加 `--dev`） |
+
+不要用 `pip install` 或 `uv pip install` 装依赖：它们只改当前电脑上的 `.venv`，不会写进 `pyproject.toml` 和 `uv.lock`。
+
+## 目录结构
+
+```
+ODPlatform/
+├── odp-workspace.yaml   工作区标记文件：仓库根目录就是工作区
+├── src/odplatform/      平台代码
+│   ├── cli/             命令行：根命令与子命令
+│   └── common/          基础层：错误、路径、命名、读写、日志、运行记录、查询、计时
+├── tests/               测试（tests/common/ 对应基础层）
+├── docs/                需求、架构说明、架构决策记录（ADR）
+├── pyproject.toml       项目配置：依赖、命令入口、ruff 与 pytest 设置
+├── uv.lock              依赖的精确版本，必须提交
+├── AGENTS.md            开发规则（人和 AI 编程助手都要遵守）
+└── CHANGELOG.md         变更日志
+```
+
+运行时生成、不进 git：`runs/`（运行记录）。
 
 ## 开发规则
 

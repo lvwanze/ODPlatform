@@ -17,6 +17,7 @@ import click
 
 from odplatform import __version__
 from odplatform.common.errors import ExitCode, OdpError
+from odplatform.common.logs import setup_logging
 
 # 子命令登记表：命令名 -> "模块:对象"。
 # 子命令用到时才导入（按需导入）：启动更快，而且某个子命令的模块坏了，只有它不可用。
@@ -85,5 +86,8 @@ def show_error(exc: OdpError) -> None:
 @click.version_option(
     __version__, "-V", "--version", prog_name="odp", message="%(prog)s %(version)s"
 )
-def cli() -> None:
+@click.option("-v", "--verbose", count=True, help="显示更多过程信息(可以叠加，如-vv")
+@click.option("-q", "--quiet", is_flag=True, help="只显示警告和错误")
+def cli(verbose: int, quiet: bool) -> None:
     """ODPlatform 命令行：通用视觉平台。"""
+    setup_logging(-1 if quit else verbose)  # 日志只在这里配置一次

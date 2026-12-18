@@ -42,6 +42,7 @@ AI 助手开始工作前会读取本文件，所以规则要写得具体、可�
 10. 会变成目录名的名称（数据集名、阶段名等）一律先用 `odplatform.common.naming.check_name` 检查；不合法就报错，不悄悄改名。运行编号只用 `new_run_id()` 生成，不自己拼时间字符串。
 11. 读写文件一律通过 `odplatform.common.fileio`：整文件写入用原子写入（`atomic_write_text`、`write_json`、`write_yaml`），增长型记录用 JSON Lines（`append_jsonl`），表格用 `append_csv_row`，人写的配置用 `read_yaml`。不直接 `open(...).write(...)`。程序不改写人写的配置文件。
 12. 不写 `print`。命令的结果用 `click.echo` 写标准输出；过程信息用日志：模块开头写 `logger = logging.getLogger(__name__)`，不在业务代码里配置日志（配置只在命令行入口调用 `setup_logging` 一次）。
+13. 每一次“运行”（数据处理、训练、评估、推理……）都放在 `with start_run(...) as run:` 中执行：产物路径用 `run.path()` 获取，关键结果写进 `run.summary`，用到的其他运行或数据用 `run.add_input()` 记录。不要自己在 `runs/` 下建目录。
 
 ## 4. 完成一项改动之前
 

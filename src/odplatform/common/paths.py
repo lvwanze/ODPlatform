@@ -16,11 +16,13 @@ from pathlib import Path
 
 from odplatform.common.errors import WorkspaceError
 from odplatform.common.fileio import atomic_write_text
+from odplatform.common.naming import check_name
 
 MARKER = "odp-workspace.yaml"  # 标记文件名
 ENV_HOME = "ODP_HOME"  # 显式指定工作区的环境变量
 # 工作区里的标准目录。D0 阶段只有运行记录 runs/；以后的阶段需要新目录时在这里增加。
 WORKSPACE_DIRS = ("runs",)
+NO_DATASET = "_workspace"  # 不属于任何数据集的运行放在 runs/_workspace/ 下
 
 MARKER_TEMPLATE = """\
 # ODPlatform 工作区标记文件。
@@ -84,6 +86,23 @@ def clear_cache() -> None:
 def runs_dir() -> Path:
     """运行记录的根目录：<工作区>/runs。"""
     return get_workspace() / "runs"
+
+
+def run_dir(stage: str, run_id: str, dataset: str | None = None) -> Path:
+    """一次运行的目录：<工作区>/runs/<数据集>/<阶段>/<运行编号>。
+
+    Args:
+        stage: 阶段名，例如 "train"。
+        run_id: 运行编号。
+        dataset: 数据集名；不属于任何数据集时不传，放在 _workspace 下。
+
+    Raises:
+        InvalidNameError: 阶段名或数据集名不合法。
+    """
+    check_name(stage, "阶段名")
+    if dataset is not None:
+        check_name(dataset, "数据集名")
+    return runs_dir() / (dataset or NO_DATASET) / stage / run_id
 
 
 def init_workspace(root: Path | None = None) -> tuple[Path, list[str]]:

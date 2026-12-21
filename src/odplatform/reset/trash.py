@@ -1,0 +1,156 @@
+"""回收区：清理时把内容移进来，而不是直接删除（ADR 0012）。
+
+一次清理在回收区里占一个以编号命名的目录：
+
+    .odp/trash/<编号>/
+    ├── manifest.json        清单：每一项原来在哪、移到了哪一步
+    └── files/               移进来的内容，保持原来的相对路径，例如 files/runs/helmet/
+
+两条关键规则：
+
+1. 清单先行：移动任何东西之前，先把完整的清单写到磁盘上。中途出了什么事，都能按清单查清哪些已经移走。
+2. 只移动、不删除：在同一块磁盘上，移动只是改个名字，瞬间完成、不复制数据，也随时可以移回去。
+
+清理不是一次“运行”：它维护的是工作区本身，会移动 runs/ 里的东西。如果把它的记录放在 runs/ 里，
+清理 runs/ 时就会把自己的记录一起移走。所以它的记录写进平台元数据目录：.odp/history.jsonl。
+"""
+
+from __future__ import annotations
+
+import getpass
+import logging
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from odplatform.common.fileio import append_jsonl, write_json
+from odplatform.common.naming import new_run_id
+from odplatform.common.paths import get_workspace, history_file, protected_reason, trash_dir
+from odplatform.reset.plan import Plan, ProtectedPathError
+
+logger = logging.getLogger(__name__)
+
+MANIFEST = "manifest.json"  # 每一批的清单
+FILES = "files"  # 每一批里存放移入内容的子目录
+
+
+@dataclass
+class TrashBatch:
+    """回收区里的一批：一次清理移进来的全部内容。
+
+    Attributes:
+        id: 编号，格式与运行编号相同，例如 "20261214-103012-a7c1"。
+        dir: 这一批的目录 .odp/trash/<编号>/。
+        info: manifest.json 的全部内容。
+    """
+
+    id: str
+    dir: Path
+    info: dict[str, Any]
+
+    @property
+    def items(self) -> list[dict[str, Any]]:
+        """清单里的各项：area、rel、files、size、state（"pending" 待移动、"moved" 已移入）。"""
+        return self.info["items"]
+
+    def stored(self, rel: str) -> Path:
+        """某一项在回收区里的位置：<这一批>/files/<原来的相对路径>。"""
+        return self.dir / FILES / rel
+
+    def _save(self) -> None:
+        """把清单写回磁盘。走原子写入：断电也不会留下半份清单。"""
+        write_json(self.dir / MANIFEST, self.info)
+
+
+def move_to_trash(plan: Plan, *, command: str) -> TrashBatch:
+    """执行清理计划：先写清单，再把每一项移入回收区。
+
+    Args:
+        plan: build_plan 得到的计划，不能为空。
+        command: 触发这次清理的命令，记进清单和操作历史，例如 "odp reset --dataset helmet --yes"。
+
+    Returns:
+        新建的回收区批次，状态为 "done"。
+
+    Raises:
+        ValueError: 计划为空。这是程序缺陷：调用前应当先判断。
+        ProtectedPathError: 执行前复查时发现了受保护的路径，一项都没有移动。
+    """
+    if not plan.items:
+        raise ValueError("计划为空，没有可以移入回收区的内容")
+    root = get_workspace()
+    for item in plan.items:  # 执行前再查一遍：计划生成之后，磁盘上的情况可能已经变了
+        reason = protected_reason(root / item.rel)
+        if reason is not None:
+            raise ProtectedPathError(
+                f"{item.rel} 受保护：{reason}", hint="清理已停止，没有移动任何内容"
+            )
+
+    batch_id = new_run_id()  # 编号与运行编号同一格式：按名字排序就是按时间排序
+    batch = TrashBatch(
+        id=batch_id,
+        dir=trash_dir() / batch_id,
+        info={
+            "id": batch_id,
+            "command": command,
+            "scope": plan.scope,
+            "created_at": _now(),
+            "status": "moving",
+            "items": [
+                {"area": i.area, "rel": i.rel, "files": i.files, "size": i.size, "state": "pending"}
+                for i in plan.items
+            ],
+        },
+    )
+    batch.dir.mkdir(parents=True)  # 不加 exist_ok：万一编号撞上已有的批次，报错而不是混在一起
+    batch._save()  # 清单先行：一个文件都还没动，清单已经在磁盘上了
+
+    for item in batch.items:
+        target = batch.stored(item["rel"])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        logger.info("移入回收区：%s", item["rel"])
+        _move(root / item["rel"], target)
+        item["state"] = "moved"
+        batch._save()  # 每移完一项就更新清单，清单始终反映真实进度
+
+    batch.info["status"] = "done"
+    batch._save()
+    _record(
+        "reset",
+        command=command,
+        scope=plan.scope,
+        trash_id=batch.id,
+        items=len(plan.items),
+        files=plan.files,
+        size=plan.size,
+        result="ok",
+    )
+    return batch
+
+
+def _move(source: Path, target: Path) -> None:
+    """移动一个文件或目录；在同一块磁盘上就是改名。
+
+    单独写成一个函数，测试可以替换它来模拟“移动到一半失败”。
+    """
+    source.replace(target)
+
+
+def _record(action: str, **fields: Any) -> None:
+    """往操作历史追加一行：什么时间、谁、做了什么。只追加，不改写。"""
+    append_jsonl(history_file(), {"time": _now(), "user": _user(), "action": action, **fields})
+
+
+def _now() -> str:
+    """带时区的当前时间，固定东八区。"""
+    return datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")
+
+
+def _user() -> str:
+    """当前操作系统的用户名；取不到时（比如某些容器里）记为 "unknown"。"""
+    try:
+        return getpass.getuser()
+    except (OSError, KeyError):  # 没有用户名环境变量、用户数据库里也查不到
+        return "unknown"

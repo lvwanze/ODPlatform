@@ -131,6 +131,16 @@ def runs_dir() -> Path:
     return area_dir("runs")
 
 
+def trash_dir() -> Path:
+    """回收区：<工作区>/.odp/trash。每次清理在这里建一个以编号命名的子目录。"""
+    return area_dir(".odp") / "trash"
+
+
+def history_file() -> Path:
+    """操作历史：<工作区>/.odp/history.jsonl。清理、恢复、清空各追加一行。"""
+    return area_dir(".odp") / "history.jsonl"
+
+
 def run_dir(stage: str, run_id: str, dataset: str | None = None) -> Path:
     """一次运行的目录：<工作区>/runs/<数据集>/<阶段>/<运行编号>。
 

@@ -45,9 +45,11 @@ AI 助手开始工作前会读取本文件，所以规则要写得具体、可�
 11. 读写文件一律通过 `odplatform.common.fileio`：整文件写入用原子写入（`atomic_write_text`、`write_json`、`write_yaml`），增长型记录用 JSON Lines（`append_jsonl`），表格用 `append_csv_row`，人写的配置用 `read_yaml`。不直接 `open(...).write(...)`。程序不改写人写的配置文件。
 12. 不写 `print`。命令的结果用 `click.echo` 写标准输出；过程信息用日志：模块开头写 `logger = logging.getLogger(__name__)`，不在业务代码里配置日志（配置只在命令行入口调用 `setup_logging` 一次）。
 13. 每一次“运行”（数据处理、训练、评估、推理……）都放在 `with start_run(...) as run:` 中执行：产物路径用 `run.path()` 获取，关键结果写进 `run.summary`，用到的其他运行或数据用 `run.add_input()` 记录。不要自己在 `runs/` 下建目录。
+   - 例外：维护工作区本身的操作（清理、恢复回收区）不是运行，不放进 `start_run`。它们会移动 `runs/` 里的内容，把自己的记录放在那里等于自己清理自己。它们的记录写进 `.odp/history.jsonl`（`paths.history_file()`）。
 14. 计时一律用 `odplatform.common.perf` 的 `timer` / `timed` / `benchmark`，不手写 `time.perf_counter()` 相减。
 15. 工作区里的每个区域都登记在 `odplatform.common.paths.AREAS`。需要新的位置存放生成物时：先在 `AREAS` 登记一行（能否清理、是否按数据集分目录、用途），再在 `.gitignore` 加一行 `/区域名/`，然后用 `area_dir()` 取得路径。不登记不许写入；不能重新生成的东西（原始数据、人写的配置）不许登记为可清理。
 16. 任何删除或移动工作区内容的代码，动手前都要用 `paths.is_protected()` 检查，受保护的一律拒绝。不能重新生成的东西除了在区域表里登记为不可清理，还要加进 `paths.PROTECTED`：两道检查分开维护，一处写错另一处还能挡住。
+17. 会删除或移动用户文件的命令：默认 dry-run，只列出将要做什么；加 `--yes` 才执行；执行时移入回收区（`odplatform.reset.trash`），不直接删除。移动之前先把清单写到磁盘。
 
 ## 4. 完成一项改动之前
 

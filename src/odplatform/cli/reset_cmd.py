@@ -1,12 +1,14 @@
 """odp reset：清理工作区里的生成物（ADR 0012）。
 
-默认 dry-run（演练模式）：只列出将要处理的内容，不改动任何文件。
-命令行只负责解析参数和输出，范围怎么算、哪些能动，都在 odplatform.reset 里。
+默认 dry-run（演练模式）：只列出将要处理的内容，不改动任何文件；加 --yes 才执行，
+执行时移入回收区，不直接删除。
+命令行只负责解析参数和输出，范围怎么算、哪些能动、怎么移动，都在 odplatform.reset 里。
 """
 
 import click
 
 from odplatform.reset.plan import Plan, build_plan
+from odplatform.reset.trash import move_to_trash
 
 
 def _size(n: int) -> str:
@@ -40,20 +42,36 @@ def _total(plan: Plan) -> str:
     return f"\n共 {len(plan.items)} 项，{plan.files:,} 个文件，{_size(plan.size)}。"
 
 
+def _command(dataset: str | None, all_areas: bool) -> str:
+    """这次执行对应的完整命令，写进清单和操作历史。"""
+    scope = "--all" if all_areas else f"--dataset {dataset}"
+    return f"odp reset {scope} --yes"
+
+
 @click.command("reset")
 @click.option("--dataset", metavar="名称", help="只清理这个数据集的生成物。")
 @click.option(
     "--all", "all_areas", is_flag=True, help="清理全部生成区，工作区回到刚初始化时的样子。"
 )
-def reset_cmd(dataset: str | None, all_areas: bool) -> None:
-    """清理工作区里的生成物。默认 dry-run：只列出将要处理的内容，不改动任何文件。"""
+@click.option("--yes", is_flag=True, help="确认执行：把列出的内容移入回收区。")
+def reset_cmd(dataset: str | None, all_areas: bool, yes: bool) -> None:
+    """清理工作区里的生成物。默认 dry-run：只列出将要处理的内容；加 --yes 才执行。"""
     if (dataset is not None) == all_areas:  # 范围必须明确：不给默认值，免得手滑清掉全部
         raise click.UsageError("请指定 --dataset 名称 或 --all，二者选一")
     plan = build_plan(dataset=dataset, all_areas=all_areas)
     if not plan.items:
-        click.echo(f"没有需要清理的内容（范围：{_scope_text(plan.scope)}）。")
+        click.echo(f"没有需要清理的内容（范围：{_scope_text(plan.scope)}）。\n")
         return
-    click.echo(f"dry-run（演练模式，没有改动任何文件），范围：{_scope_text(plan.scope)}")
+    if not yes:
+        click.echo(f"dry-run（演练模式，没有改动任何文件），范围：{_scope_text(plan.scope)} \n")
+        for line in _plan_lines(plan):
+            click.echo(line)
+        click.echo(_total(plan))
+        click.echo("确认无误后加 --yes 执行：内容会移入回收区 .odp/trash/，不会直接删除。\n")
+        return
+    batch = move_to_trash(plan, command=_command(dataset, all_areas))
+    click.echo(f"已移入回收区，编号 {batch.id}：\n")
     for line in _plan_lines(plan):
         click.echo(line)
     click.echo(_total(plan))
+    click.echo(f"回收区位置：.odp/trash/{batch.id}/")

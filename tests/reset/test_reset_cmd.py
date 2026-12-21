@@ -3,6 +3,7 @@
 from click.testing import CliRunner
 
 from odplatform.cli import cli
+from odplatform.common.fileio import read_jsonl
 
 
 def reset(*args):
@@ -62,3 +63,32 @@ def test_reset_rejects_invalid_dataset_name(workspace):
     result = reset("--dataset", "Helmet")
     assert result.exit_code == 1
     assert "错误：" in result.stderr
+
+
+# ---------------------------------------------------------------- 第 6 步：--yes 才执行
+def test_dry_run_tells_how_to_execute(workspace, make_run):
+    """dry-run 的最后一行告诉用户怎么真正执行，以及执行会发生什么。"""
+    make_run("helmet")
+    result = reset("--dataset", "helmet")
+    assert "加 --yes 执行" in result.stdout
+    assert "回收区" in result.stdout
+
+
+def test_reset_yes_moves_into_trash(workspace, make_run):
+    """加 --yes：移入回收区，输出编号。"""
+    make_run("helmet")
+    result = reset("--dataset", "helmet", "--yes")
+    assert result.exit_code == 0
+    assert "已移入回收区" in result.stdout
+    assert not (workspace / "runs" / "helmet").exists()
+    assert len(list((workspace / ".odp" / "trash").iterdir())) == 1
+
+
+def test_reset_is_not_a_run(workspace, make_run):
+    """清理不是一次运行：执行后 runs/ 是空的（没有新的运行目录），记录只在操作历史里。"""
+    make_run("helmet")
+    make_run(None, stage="check")
+    reset("--all", "--yes")
+    assert list((workspace / "runs").iterdir()) == []
+    [record] = read_jsonl(workspace / ".odp" / "history.jsonl")
+    assert record["command"] == "odp reset --all --yes"

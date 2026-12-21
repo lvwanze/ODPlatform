@@ -11,6 +11,9 @@
 1. 清单先行：移动任何东西之前，先把完整的清单写到磁盘上。中途出了什么事，都能按清单查清哪些已经移走。
 2. 只移动、不删除：在同一块磁盘上，移动只是改个名字，瞬间完成、不复制数据，也随时可以移回去。
 
+中途出错或按了 Ctrl+C，已经移走的内容按清单放回原处（回滚），清理要么全部完成，要么像没发生过。
+进程被强制结束时来不及回滚，清单会停在 "moving" 状态，事后仍然可以按清单处理。
+
 清理不是一次“运行”：它维护的是工作区本身，会移动 runs/ 里的东西。如果把它的记录放在 runs/ 里，
 清理 runs/ 时就会把自己的记录一起移走。所以它的记录写进平台元数据目录：.odp/history.jsonl。
 """
@@ -19,11 +22,14 @@ from __future__ import annotations
 
 import getpass
 import logging
+import os
+import shutil
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from odplatform.common.errors import OdpError
 from odplatform.common.fileio import append_jsonl, write_json
 from odplatform.common.naming import new_run_id
 from odplatform.common.paths import get_workspace, history_file, protected_reason, trash_dir
@@ -33,6 +39,10 @@ logger = logging.getLogger(__name__)
 
 MANIFEST = "manifest.json"  # 每一批的清单
 FILES = "files"  # 每一批里存放移入内容的子目录
+
+
+class TrashError(OdpError):
+    """移入回收区的过程中出错。"""
 
 
 @dataclass
@@ -76,6 +86,9 @@ def move_to_trash(plan: Plan, *, command: str) -> TrashBatch:
     Raises:
         ValueError: 计划为空。这是程序缺陷：调用前应当先判断。
         ProtectedPathError: 执行前复查时发现了受保护的路径，一项都没有移动。
+        TrashError: 移动时出错（比如文件正被别的程序占用）。已经移走的内容都放回了原处；
+            如果连放回都失败了，错误提示会说明内容在哪、怎么处理。
+        KeyboardInterrupt: 用户按了 Ctrl+C。已经移走的内容放回原处后，继续向外抛出。
     """
     if not plan.items:
         raise ValueError("计划为空，没有可以移入回收区的内容")
@@ -106,13 +119,39 @@ def move_to_trash(plan: Plan, *, command: str) -> TrashBatch:
     batch.dir.mkdir(parents=True)  # 不加 exist_ok：万一编号撞上已有的批次，报错而不是混在一起
     batch._save()  # 清单先行：一个文件都还没动，清单已经在磁盘上了
 
-    for item in batch.items:
-        target = batch.stored(item["rel"])
-        target.parent.mkdir(parents=True, exist_ok=True)
-        logger.info("移入回收区：%s", item["rel"])
-        _move(root / item["rel"], target)
-        item["state"] = "moved"
-        batch._save()  # 每移完一项就更新清单，清单始终反映真实进度
+    current = ""
+    try:
+        for item in batch.items:
+            current = item["rel"]
+            target = batch.stored(item["rel"])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            logger.info("移入回收区：%s", item["rel"])
+            _move(root / item["rel"], target)
+            item["state"] = "moved"
+            batch._save()  # 每移完一项就更新清单，清单始终反映真实进度
+    except BaseException as exc:  # 用 BaseException：Ctrl+C（KeyboardInterrupt）也要回滚
+        all_back = _roll_back(batch, root)
+        _record(
+            "reset",
+            command=command,
+            scope=plan.scope,
+            trash_id=batch.id,
+            result="rolled_back" if all_back else "partial",
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        if not all_back:
+            raise TrashError(
+                f"移动 {current} 时出错（{exc}），回滚时也有内容没能放回",
+                hint=f"已移走的内容在 .odp/trash/{batch.id}/{FILES}/ 下，"
+                f"同目录的 {MANIFEST} 写明了每一项原来的位置，请按清单放回",
+            ) from exc
+        if isinstance(exc, OSError):  # 文件被占用、没有权限、跨磁盘……用户能处理的问题
+            raise TrashError(
+                f"移动 {current} 时出错：{exc}",
+                hint="可能有程序正在使用其中的文件（比如训练还没结束），关闭后重试；"
+                "已经移走的内容都放回了原处",
+            ) from exc
+        raise  # Ctrl+C 和程序缺陷：回滚之后原样抛出
 
     batch.info["status"] = "done"
     batch._save()
@@ -127,6 +166,35 @@ def move_to_trash(plan: Plan, *, command: str) -> TrashBatch:
         result="ok",
     )
     return batch
+
+
+def _roll_back(batch: TrashBatch, root: Path) -> bool:
+    """把已经移入回收区的项按相反的顺序放回原处。
+
+    判断“哪些已经移走”看的是磁盘，而不是清单里的 state：进程可能恰好在“移完”和“更新清单”
+    之间出事，清单落后于磁盘一步。清单告诉我们去哪里找，磁盘告诉我们实际在哪。
+
+    Returns:
+        全部放回时为 True，并删掉这一批（里面只剩清单和空目录）；有放不回去的为 False，
+        保留这一批，清单状态停在 "moving"，留待人工处理。
+    """
+    all_back = True
+    for item in reversed(batch.items):  # 倒着放回：后移走的先放回
+        stored = batch.stored(item["rel"])
+        if not os.path.lexists(stored):  # 这一项还没移走，或者正是移动失败的那一项
+            continue
+        try:
+            _move(stored, root / item["rel"])
+            item["state"] = "pending"
+            logger.info("已放回：%s", item["rel"])
+        except OSError:
+            all_back = False
+            logger.warning("放回失败：%s", item["rel"], exc_info=True)
+    if all_back:
+        shutil.rmtree(batch.dir)
+    else:
+        batch._save()
+    return all_back
 
 
 def _move(source: Path, target: Path) -> None:

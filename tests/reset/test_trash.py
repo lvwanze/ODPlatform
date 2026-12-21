@@ -8,7 +8,7 @@ from odplatform.common import paths
 from odplatform.common.fileio import read_json, read_jsonl
 from odplatform.reset import trash
 from odplatform.reset.plan import ProtectedPathError, build_plan
-from odplatform.reset.trash import move_to_trash
+from odplatform.reset.trash import TrashError, move_to_trash
 
 
 def test_items_move_into_trash_keeping_relative_paths(workspace, make_run):
@@ -103,3 +103,61 @@ def test_symlink_is_moved_but_its_target_is_untouched(workspace, tmp_path):
     batch = move_to_trash(build_plan(dataset="helmet"), command="test")
     assert batch.stored("runs/helmet/raw").is_symlink()
     assert (precious / "a.jpg").read_bytes() == b"x"
+
+
+# ---------------------------------------------------------------- 第 7 步：中途失败与回滚
+def fail_on(monkeypatch, calls, error):
+    """把 trash._move 换成“第 calls 次调用时抛出 error”的版本，模拟移动到一半出错。"""
+    real_move = trash._move
+    count = {"n": 0}
+
+    def flaky(source, target):
+        count["n"] += 1
+        if count["n"] in calls:
+            raise error
+        real_move(source, target)
+
+    monkeypatch.setattr(trash, "_move", flaky)
+
+
+def test_failure_midway_rolls_everything_back(workspace, make_run, monkeypatch):
+    """第二项移动失败：第一项放回原处，回收区不留这一批，历史记下“已回滚”。"""
+    make_run("helmet")
+    make_run(None, stage="check")  # 计划有两项：runs/_workspace、runs/helmet
+    fail_on(monkeypatch, {2}, PermissionError("文件正被另一个程序使用"))
+    with pytest.raises(TrashError) as caught:
+        move_to_trash(build_plan(all_areas=True), command="test")
+    assert "runs/helmet" in caught.value.message
+    assert "放回了原处" in caught.value.hint
+    assert (workspace / "runs" / "_workspace").is_dir()
+    assert (workspace / "runs" / "helmet").is_dir()
+    assert list((workspace / ".odp" / "trash").iterdir()) == []
+    [record] = read_jsonl(paths.history_file())
+    assert record["result"] == "rolled_back"
+    assert "PermissionError" in record["error"]
+
+
+def test_ctrl_c_midway_rolls_back_and_reraises(workspace, make_run, monkeypatch):
+    """移动中按 Ctrl+C：先放回，再把 KeyboardInterrupt 原样抛出（命令行据此返回退出码 130）。"""
+    make_run("helmet")
+    make_run(None, stage="check")
+    fail_on(monkeypatch, {2}, KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        move_to_trash(build_plan(all_areas=True), command="test")
+    assert (workspace / "runs" / "_workspace").is_dir()
+    assert (workspace / "runs" / "helmet").is_dir()
+
+
+def test_failed_rollback_keeps_the_batch(workspace, make_run, monkeypatch):
+    """连放回都失败了：保留这一批和清单（状态停在 moving），提示说明内容在哪、怎么处理。"""
+    make_run("helmet")
+    make_run(None, stage="check")
+    # 第 2 次是移入 helmet，第 3 次是放回 _workspace
+    fail_on(monkeypatch, {2, 3}, OSError("磁盘出错"))
+    with pytest.raises(TrashError) as caught:
+        move_to_trash(build_plan(all_areas=True), command="test")
+    assert trash.MANIFEST in caught.value.hint
+    [batch_dir] = (workspace / ".odp" / "trash").iterdir()
+    assert read_json(batch_dir / trash.MANIFEST)["status"] == "moving"
+    assert (batch_dir / "files" / "runs" / "_workspace").is_dir()
+    assert read_jsonl(paths.history_file())[0]["result"] == "partial"

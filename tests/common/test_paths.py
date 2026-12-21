@@ -113,3 +113,53 @@ def test_cleanable_areas_are_gitignored():
     for area in paths.AREAS.values():
         if area.cleanable:
             assert f"/{area.name}/" in ignored, f"可清理区域 {area.name} 没有写进 .gitignore"
+
+
+# ---------------------------------------------------------------- D1：受保护路径
+def test_workspace_root_and_outside_are_protected(workspace, tmp_path):
+    """工作区根目录、工作区之外都受保护；用 .. 绕出去也一样。"""
+    assert paths.protected_reason(workspace) == "是工作区根目录"
+    assert paths.protected_reason(tmp_path / "elsewhere") == "不在工作区里面"
+    assert paths.protected_reason(workspace / "runs" / ".." / "..") == "不在工作区里面"
+
+
+def test_marker_and_meta_are_protected(workspace):
+    """标记文件、平台元数据目录 .odp 及其内部都受保护。"""
+    assert (
+        paths.protected_reason(workspace / paths.MARKER) == f"是受保护的 {paths.MARKER}，或在它里面"
+    )
+    assert paths.is_protected(workspace / ".odp")
+    assert paths.is_protected(workspace / ".odp" / "trash" / "something")
+
+
+def test_git_repository_is_protected(workspace):
+    """.git 及其内部受保护；直接包含 .git 的目录（一个代码仓库）也受保护。"""
+    (workspace / ".git").mkdir()
+    assert paths.is_protected(workspace / ".git" / "config")
+    repo = workspace / "runs" / "helmet" / "some-repo"
+    (repo / ".git").mkdir(parents=True)
+    assert paths.protected_reason(repo) == "属于代码仓库（.git）"
+
+
+def test_generated_content_is_not_protected(workspace):
+    """生成区里的内容不受保护，可以清理。"""
+    assert not paths.is_protected(workspace / "runs" / "helmet")
+    assert not paths.is_protected(workspace / "runs" / "_workspace" / "init")
+
+
+def test_parent_of_protected_entry_is_protected(workspace, monkeypatch):
+    """受保护条目的上级目录也受保护：移动上级目录会把它一起带走。"""
+    monkeypatch.setattr(paths, "PROTECTED", (*paths.PROTECTED, "keep/raw"))
+    assert paths.protected_reason(workspace / "keep") == "包含受保护的 keep/raw"
+    assert paths.is_protected(workspace / "keep" / "raw" / "a.jpg")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows 上创建软链接需要额外权限")
+def test_symlink_is_judged_by_its_own_location(workspace, tmp_path):
+    """软链接按它自己所在的位置判断，不跟随：移动链接不会影响它指向的东西。"""
+    outside = tmp_path / "precious"
+    outside.mkdir()
+    link = workspace / "runs" / "link"
+    link.symlink_to(outside, target_is_directory=True)
+    assert not paths.is_protected(link)  # 链接本身在生成区里：可以移动
+    assert paths.is_protected(outside)  # 链接指向的地方在工作区之外：不许碰

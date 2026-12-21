@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -48,7 +49,7 @@ def test_init_creates_marker_and_dirs(tmp_path):
     root, created = paths.init_workspace(tmp_path / "new")
     assert (root / paths.MARKER).is_file()
     assert (root / "runs").is_dir()
-    assert created == [paths.MARKER, "runs/"]
+    assert created == [paths.MARKER, "runs/", ".odp/"]  # D1：区域表新增了 .odp
 
 
 def test_init_does_not_touch_existing(workspace):
@@ -64,3 +65,51 @@ def test_import_does_not_search(tmp_path):
     """导入时不查找：即使 ODP_HOME 指向无效目录，import 也不会报错。"""
     env = {**os.environ, paths.ENV_HOME: str(tmp_path / "nowhere")}
     subprocess.run([sys.executable, "-c", "import odplatform.common.paths"], env=env, check=True)
+
+
+# ---------------------------------------------------------------- D1：区域表
+REPO = Path(__file__).resolve().parents[2]  # 仓库根目录：tests/common/ 往上两级
+
+
+def test_init_upgrades_an_old_workspace(workspace):
+    """旧工作区（缺少新登记的区域）再执行一次 init：只补缺少的，已有内容不动。"""
+    (workspace / ".odp").rmdir()  # 模拟 D0 时建立的工作区：还没有 .odp/
+    keep = workspace / "runs" / "helmet" / "note.txt"
+    keep.parent.mkdir(parents=True)
+    keep.write_text("旧内容", encoding="utf-8")
+    _, created = paths.init_workspace(workspace)
+    assert created == [".odp/"]
+    assert keep.read_text(encoding="utf-8") == "旧内容"
+
+
+def test_area_dir_returns_registered_area(workspace):
+    """area_dir 返回登记过的区域目录；runs_dir 就是 area_dir("runs")。"""
+    assert paths.area_dir("runs") == workspace / "runs"
+    assert paths.area_dir(".odp") == workspace / ".odp"
+    assert paths.runs_dir() == paths.area_dir("runs")
+
+
+def test_unregistered_area_is_rejected(workspace):
+    """没有登记的区域取不到：新位置必须先登记，不能自己拼目录。"""
+    with pytest.raises(ValueError, match=r"没有在 paths\.AREAS 中登记"):
+        paths.area_dir("cache")
+
+
+def test_area_table_is_well_formed():
+    """区域表的每一行：键与路径一致；路径是工作区内的相对路径；标记文件不是区域。"""
+    for key, area in paths.AREAS.items():
+        assert key == area.name
+        parts = area.name.split("/")
+        assert area.name and not area.name.startswith("/") and "\\" not in area.name
+        assert ".." not in parts and "" not in parts and "." not in parts
+        assert area.name != paths.MARKER
+        assert area.note
+
+
+def test_cleanable_areas_are_gitignored():
+    """可清理的区域（生成区）必须写进 .gitignore：生成物永远不进仓库。"""
+    lines = (REPO / ".gitignore").read_text(encoding="utf-8").splitlines()
+    ignored = {line.strip() for line in lines if line.strip() and not line.startswith("#")}
+    for area in paths.AREAS.values():
+        if area.cleanable:
+            assert f"/{area.name}/" in ignored, f"可清理区域 {area.name} 没有写进 .gitignore"

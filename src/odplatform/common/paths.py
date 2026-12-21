@@ -11,6 +11,7 @@
 """
 
 import os
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -20,9 +21,30 @@ from odplatform.common.naming import check_name
 
 MARKER = "odp-workspace.yaml"  # 标记文件名
 ENV_HOME = "ODP_HOME"  # 显式指定工作区的环境变量
-# 工作区里的标准目录。D0 阶段只有运行记录 runs/；以后的阶段需要新目录时在这里增加。
-WORKSPACE_DIRS = ("runs",)
 NO_DATASET = "_workspace"  # 不属于任何数据集的运行放在 runs/_workspace/ 下
+
+
+@dataclass(frozen=True)
+class Area:
+    """工作区里的一个区域：一个目录，以及平台对它的规则。
+
+    Attributes:
+        name: 相对工作区根目录的路径，用正斜杠分隔，例如 "runs"、".odp"。
+        cleanable: 能不能清理。只有能从原始数据和代码重新生成的内容（生成区）才能清理。
+        note: 用途说明，写给人看。
+    """
+
+    name: str
+    cleanable: bool
+    note: str
+
+
+# 区域表（ADR 0012）：工作区里每一个区域都在这里登记一行，初始化和清理都只读这张表。
+# 规矩：以后任何阶段需要新的位置存放生成物，先在这里登记，再加进 .gitignore，然后才能写入。
+AREAS: dict[str, Area] = {
+    "runs": Area("runs", cleanable=True, note="运行记录与产物"),
+    ".odp": Area(".odp", cleanable=False, note="平台元数据：操作历史、回收区"),
+}
 
 MARKER_TEMPLATE = """\
 # ODPlatform 工作区标记文件。
@@ -83,9 +105,23 @@ def clear_cache() -> None:
     _locate.cache_clear()
 
 
+def area_dir(name: str) -> Path:
+    """一个已登记区域的目录：<工作区>/<区域路径>。
+
+    Args:
+        name: 区域名，必须是 AREAS 里的键，例如 "runs"。
+
+    Raises:
+        ValueError: 区域没有登记。这是程序缺陷：新位置要先登记再使用，不能自己拼目录。
+    """
+    if name not in AREAS:
+        raise ValueError(f"区域 {name!r} 没有在 paths.AREAS 中登记，已登记的有：{', '.join(AREAS)}")
+    return get_workspace() / AREAS[name].name
+
+
 def runs_dir() -> Path:
     """运行记录的根目录：<工作区>/runs。"""
-    return get_workspace() / "runs"
+    return area_dir("runs")
 
 
 def run_dir(stage: str, run_id: str, dataset: str | None = None) -> Path:
@@ -106,14 +142,16 @@ def run_dir(stage: str, run_id: str, dataset: str | None = None) -> Path:
 
 
 def init_workspace(root: Path | None = None) -> tuple[Path, list[str]]:
-    """在 root 创建或补齐工作区。已经存在的东西一律不修改。
+    """在 root 创建或补齐工作区：标记文件，加上区域表里登记的每一个区域。已经存在的东西一律不修改。
+
+    区域表里新登记了区域之后，对旧工作区再执行一次，就会补上缺少的目录。
 
     Args:
         root: 工作区根目录。不传时依次使用环境变量 ODP_HOME、当前目录。
 
     Returns:
         (工作区根目录的绝对路径, 本次新建的条目列表)，例如
-        ``(Path("/home/me/ODPlatform"), ["odp-workspace.yaml", "runs/"])``。
+        ``(Path("/home/me/ODPlatform"), ["odp-workspace.yaml", "runs/", ".odp/"])``。
     """
     if root is None:
         root = Path(os.environ.get(ENV_HOME) or Path.cwd())
@@ -124,11 +162,11 @@ def init_workspace(root: Path | None = None) -> tuple[Path, list[str]]:
     if not marker.exists():
         atomic_write_text(marker, MARKER_TEMPLATE)  # 落盘只走 fileio
         created.append(MARKER)
-    for name in WORKSPACE_DIRS:
-        folder = root / name
+    for area in AREAS.values():  # 区域表是唯一的来源：这里不写任何具体的目录名
+        folder = root / area.name
         if not folder.exists():
             folder.mkdir(parents=True)
-            created.append(f"{name}/")
+            created.append(f"{area.name}/")
     clear_cache()  # 刚创建了标记文件，之前缓存的查找结果作废
     return root, created
 

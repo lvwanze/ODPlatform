@@ -49,7 +49,8 @@ AI 助手开始工作前会读取本文件，所以规则要写得具体、可�
 14. 计时一律用 `odplatform.common.perf` 的 `timer` / `timed` / `benchmark`，不手写 `time.perf_counter()` 相减。
 15. 工作区里的每个区域都登记在 `odplatform.common.paths.AREAS`。需要新的位置存放生成物时：先在 `AREAS` 登记一行（能否清理、是否按数据集分目录、用途），再在 `.gitignore` 加一行 `/区域名/`，然后用 `area_dir()` 取得路径。不登记不许写入；不能重新生成的东西（原始数据、人写的配置）不许登记为可清理。
 16. 任何删除或移动工作区内容的代码，动手前都要用 `paths.is_protected()` 检查，受保护的一律拒绝。不能重新生成的东西除了在区域表里登记为不可清理，还要加进 `paths.PROTECTED`：两道检查分开维护，一处写错另一处还能挡住。
-17. 会删除或移动用户文件的命令：默认 dry-run，只列出将要做什么；加 `--yes` 才执行；执行时移入回收区（`odplatform.reset.trash`），不直接删除。移动之前先把清单写到磁盘。
+17. 会删除或移动用户文件的命令：默认 dry-run，只列出将要做什么；加 `--yes` 才执行；执行时移入回收区（`odplatform.reset.trash`），不直接删除。移动之前先把清单写到磁盘。只有 `odp trash empty --yes` 会永久删除，它同样默认 dry-run。
+
 
 ## 4. 完成一项改动之前
 

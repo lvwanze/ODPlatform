@@ -149,3 +149,29 @@ def test_trash_restore_unknown_id(workspace):
     result = CliRunner().invoke(cli, ["trash", "restore", "20990101-000000-0000"])
     assert result.exit_code == 1
     assert "odp trash list" in result.stderr
+
+
+# ---------------------------------------------------------------- 第 11 步：odp trash empty
+def test_trash_empty_defaults_to_dry_run(workspace, make_run):
+    """odp trash empty 默认 dry-run：只列出，不删除；加 --yes 才永久删除。"""
+    make_run("helmet")
+    reset("--dataset", "helmet", "--yes")
+    runner = CliRunner()
+    result = runner.invoke(cli, ["trash", "empty", "--older-than", "0"])
+    assert result.exit_code == 0
+    assert "dry-run" in result.stdout
+    assert len(list((workspace / ".odp" / "trash").iterdir())) == 1
+    result = runner.invoke(cli, ["trash", "empty", "--older-than", "0", "--yes"])
+    assert result.exit_code == 0
+    assert "已永久删除 1 批" in result.stdout
+    assert list((workspace / ".odp" / "trash").iterdir()) == []
+
+
+def test_trash_empty_keeps_recent_batches_by_default(workspace, make_run):
+    """默认只删 30 天以前的：刚清理的批次不受影响。"""
+    make_run("helmet")
+    reset("--dataset", "helmet", "--yes")
+    result = CliRunner().invoke(cli, ["trash", "empty", "--yes"])
+    assert result.exit_code == 0
+    assert "没有 30 天以前的批次" in result.stdout
+    assert len(list((workspace / ".odp" / "trash").iterdir())) == 1

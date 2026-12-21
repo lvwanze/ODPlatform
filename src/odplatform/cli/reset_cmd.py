@@ -9,7 +9,14 @@ import click
 
 from odplatform.cli.table import format_table
 from odplatform.reset.plan import Plan, build_plan
-from odplatform.reset.trash import list_trash, move_to_trash, restore
+from odplatform.reset.trash import (
+    TrashBatch,
+    empty_trash,
+    list_trash,
+    move_to_trash,
+    plan_empty,
+    restore,
+)
 
 STATUS_TEXT = {"moving": "未完成", "done": "已移入", "partial": "部分恢复"}  # 清单里的状态写成人话
 
@@ -81,18 +88,8 @@ def reset_cmd(dataset: str | None, all_areas: bool, yes: bool) -> None:
     click.echo(f"需要恢复时执行：odp trash restore {batch.id}")
 
 
-@click.group("trash")
-def trash_group() -> None:
-    """查看和管理回收区。"""
-
-
-@trash_group.command("list")
-def trash_list_cmd() -> None:
-    """列出回收区里的每一批，新的在前。"""
-    batches = list_trash()
-    if not batches:
-        click.echo("回收区是空的。")
-        return
+def _batch_table(batches: list[TrashBatch]) -> list[str]:
+    """回收区批次的表格：编号、时间、范围、项数、文件数、大小、状态。"""
     header = ["编号", "时间", "范围", "项数", "文件数", "大小", "状态"]
     rows = [
         [
@@ -107,11 +104,26 @@ def trash_list_cmd() -> None:
         ]
         for b in batches
     ]
-    for line in format_table(header, rows):
+    return format_table(header, rows)
+
+
+@click.group("trash")
+def trash_group() -> None:
+    """查看和管理回收区。"""
+
+
+@trash_group.command("list")
+def trash_list_cmd() -> None:
+    """列出回收区里的每一批，新的在前。"""
+    batches = list_trash()
+    if not batches:
+        click.echo("回收区是空的。")
+        return
+    for line in _batch_table(batches):
         click.echo(line)
     if any(b.status == "moving" for b in batches):
         click.echo(
-            "“未完成”表示那次清理的进程被强制结束了，用 odp trash restore <编号> 放回已经移走的部分"
+            "“未完成”表示那次清理的进程被强制结束了：用 odp trash restore <编号> 放回已移走的部分。"
         )
 
 
@@ -130,3 +142,31 @@ def trash_restore_cmd(key: str) -> None:
         for rel in result.conflicts:
             click.echo(f"  {rel}")
         click.echo(f"它们在 .odp/trash/{result.batch_id}/files/ 下，请对比后手动处理。")
+
+
+@trash_group.command("empty")
+@click.option(
+    "--older-than",
+    "older_than",
+    type=click.IntRange(min=0),
+    default=30,
+    show_default=True,
+    metavar="天数",
+    help="只删除这么多天以前的批次；0 表示全部。",
+)
+@click.option("--yes", is_flag=True, help="确认执行：永久删除，不能恢复。")
+def trash_empty_cmd(older_than: int, yes: bool) -> None:
+    """永久删除回收区里较早的批次。默认 dry-run：只列出将要删除的内容。"""
+    batches = plan_empty(older_than)
+    if not batches:
+        click.echo(f"回收区里没有 {older_than} 天以前的批次。" if older_than else "回收区是空的。")
+        return
+    total = _size(sum(b.size for b in batches))
+    if not yes:
+        click.echo(f"dry-run（演练模式，没有删除任何文件）：以下 {len(batches)} 批将被永久删除")
+        for line in _batch_table(batches):
+            click.echo(f"  {line}")
+        click.echo(f"共 {total}。确认无误后加 --yes 执行；永久删除之后不能恢复。")
+        return
+    freed = empty_trash(batches, command=f"odp trash empty --older-than {older_than} --yes")
+    click.echo(f"已永久删除 {len(batches)} 批，释放 {_size(freed)}。")

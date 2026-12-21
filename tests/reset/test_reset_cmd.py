@@ -129,3 +129,23 @@ def test_trash_list_when_empty(workspace):
     result = CliRunner().invoke(cli, ["trash", "list"])
     assert result.exit_code == 0
     assert "回收区是空的" in result.stdout
+
+
+# ---------------------------------------------------------------- 第 10 步：odp trash restore
+def test_trash_restore_command(workspace, make_run):
+    """odp reset --yes 的输出里给出恢复命令；照着执行，内容回到原处。"""
+    make_run("helmet")
+    result = reset("--dataset", "helmet", "--yes")
+    [batch_dir] = (workspace / ".odp" / "trash").iterdir()
+    assert f"odp trash restore {batch_dir.name}" in result.stdout
+    result = CliRunner().invoke(cli, ["trash", "restore", batch_dir.name])
+    assert result.exit_code == 0
+    assert "放回 runs/helmet" in result.stdout
+    assert (workspace / "runs" / "helmet").is_dir()
+
+
+def test_trash_restore_unknown_id(workspace):
+    """编号不存在：显示错误与提示，退出码 1。"""
+    result = CliRunner().invoke(cli, ["trash", "restore", "20990101-000000-0000"])
+    assert result.exit_code == 1
+    assert "odp trash list" in result.stderr

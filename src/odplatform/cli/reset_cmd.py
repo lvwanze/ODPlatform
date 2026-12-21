@@ -9,9 +9,9 @@ import click
 
 from odplatform.cli.table import format_table
 from odplatform.reset.plan import Plan, build_plan
-from odplatform.reset.trash import list_trash, move_to_trash
+from odplatform.reset.trash import list_trash, move_to_trash, restore
 
-STATUS_TEXT = {"moving": "未完成", "done": "已移入"}  # 清单里的状态写成人话
+STATUS_TEXT = {"moving": "未完成", "done": "已移入", "partial": "部分恢复"}  # 清单里的状态写成人话
 
 
 def _size(n: int) -> str:
@@ -70,7 +70,7 @@ def reset_cmd(dataset: str | None, all_areas: bool, yes: bool) -> None:
         for line in _plan_lines(plan):
             click.echo(line)
         click.echo(_total(plan))
-        click.echo("确认无误后加 --yes 执行：内容会移入回收区 .odp/trash/，不会直接删除。\n")
+        click.echo("确认无误后加 --yes 执行：内容会移入回收区，可以使用odp trash restore恢复。\n")
         return
     batch = move_to_trash(plan, command=_command(dataset, all_areas))
     click.echo(f"已移入回收区，编号 {batch.id}：\n")
@@ -78,6 +78,7 @@ def reset_cmd(dataset: str | None, all_areas: bool, yes: bool) -> None:
         click.echo(line)
     click.echo(_total(plan))
     click.echo(f"回收区位置：.odp/trash/{batch.id}/")
+    click.echo(f"需要恢复时执行：odp trash restore {batch.id}")
 
 
 @click.group("trash")
@@ -109,4 +110,23 @@ def trash_list_cmd() -> None:
     for line in format_table(header, rows):
         click.echo(line)
     if any(b.status == "moving" for b in batches):
-        click.echo("“未完成”表示那次清理的进程被强制结束了，清单里记着每一项原来的位置。")
+        click.echo(
+            "“未完成”表示那次清理的进程被强制结束了，用 odp trash restore <编号> 放回已经移走的部分"
+        )
+
+
+@trash_group.command("restore")
+@click.argument("key", metavar="编号")
+def trash_restore_cmd(key: str) -> None:
+    """把回收区里的一批放回原处。编号可以只写前几位；原位置已有的同名内容不会被覆盖。"""
+    result = restore(key, command=f"odp trash restore {key}")
+    click.echo(f"已从回收区恢复 {result.batch_id}：")
+    for rel in result.restored:
+        click.echo(f"  放回 {rel}")
+    for rel in result.merged:
+        click.echo(f"  合并 {rel}（有同名内容，没有覆盖）")
+    if result.conflicts:
+        click.echo(f"以下 {len(result.conflicts)} 项的原位置已有同名内容，没有覆盖，仍留在回收区：")
+        for rel in result.conflicts:
+            click.echo(f"  {rel}")
+        click.echo(f"它们在 .odp/trash/{result.batch_id}/files/ 下，请对比后手动处理。")

@@ -9,7 +9,13 @@ from odplatform.common import paths
 from odplatform.common.fileio import read_json, read_jsonl
 from odplatform.reset import trash
 from odplatform.reset.plan import ProtectedPathError, build_plan
-from odplatform.reset.trash import TrashError, list_trash, move_to_trash
+from odplatform.reset.trash import (
+    TrashError,
+    TrashNotFoundError,
+    list_trash,
+    move_to_trash,
+    restore,
+)
 
 
 def test_items_move_into_trash_keeping_relative_paths(workspace, make_run):
@@ -203,3 +209,88 @@ def test_list_trash_skips_unreadable_and_foreign_entries(workspace, make_run, fi
         batches = list_trash()
     assert [b.id for b in batches] == [good.id]
     assert "20261214-090000-dead" in caplog.text
+
+
+# ---------------------------------------------------------------- 第 10 步：恢复
+def test_restore_puts_everything_back(workspace, make_run):
+    """恢复：内容回到原处，回收区不再有这一批，历史记下一次恢复。"""
+    run = make_run("helmet")
+    before = sorted(p.relative_to(workspace) for p in run.rglob("*"))
+    batch = move_to_trash(build_plan(dataset="helmet"), command="test")
+    result = restore(batch.id, command="test")
+    assert result.restored == ["runs/helmet"]
+    assert result.merged == []
+    assert result.conflicts == []
+    assert sorted(p.relative_to(workspace) for p in run.rglob("*")) == before
+    assert not batch.dir.exists()
+    assert read_jsonl(paths.history_file())[-1]["action"] == "restore"
+
+
+def test_restore_merges_with_new_content(workspace, make_run):
+    """清理之后又训练了一次，再恢复：新旧运行并存。运行编号不会重复，所以不会冲突。"""
+    old = make_run("helmet")
+    batch = move_to_trash(build_plan(dataset="helmet"), command="test")
+    new = make_run("helmet")
+    result = restore(batch.id, command="test")
+    assert result.conflicts == []
+    assert old.is_dir() and new.is_dir()
+
+
+def test_restore_never_overwrites(workspace, make_run):
+    """原位置已有同名文件：不覆盖，旧文件留在回收区，报告冲突，这一批标为部分恢复。"""
+    make_run("helmet")
+    notes = workspace / "runs" / "helmet" / "notes.txt"
+    notes.write_text("旧", encoding="utf-8")
+    batch = move_to_trash(build_plan(dataset="helmet"), command="test")
+    notes.parent.mkdir(parents=True)
+    notes.write_text("新", encoding="utf-8")
+    result = restore(batch.id, command="test")
+    assert result.restored == []
+    assert result.merged == ["runs/helmet"]
+    assert result.conflicts == ["runs/helmet/notes.txt"]
+    assert notes.read_text(encoding="utf-8") == "新"
+    assert batch.stored("runs/helmet/notes.txt").read_text(encoding="utf-8") == "旧"
+    assert read_json(batch.dir / trash.MANIFEST)["status"] == "partial"
+    assert (workspace / "runs" / "helmet" / "train").is_dir()  # 不冲突的部分照常放回
+
+
+def test_restore_an_interrupted_batch(workspace, make_run, monkeypatch):
+    """那次清理中途出了事、回滚也失败（清单停在 moving）：恢复时放回已经移进来的部分。"""
+    make_run("helmet")
+    make_run(None, stage="check")
+    real_move = trash._move
+    fail_on(monkeypatch, {2, 3}, OSError("磁盘出错"))
+    with pytest.raises(TrashError):
+        move_to_trash(build_plan(all_areas=True), command="test")
+    monkeypatch.setattr(trash, "_move", real_move)  # 故障排除了：换回真正的移动
+    [batch] = list_trash()
+    result = restore(batch.id, command="test")
+    assert result.restored == ["runs/_workspace"]
+    assert (workspace / "runs" / "_workspace").is_dir()
+    assert (workspace / "runs" / "helmet").is_dir()
+    assert list_trash() == []
+
+
+def test_find_batch_by_prefix(workspace, make_run, fixed_ids):
+    """编号可以只写前几位；前缀匹配到多批、或者找不到，都报错并给出提示。"""
+    make_run("helmet")
+    make_run("vest")
+    move_to_trash(build_plan(dataset="helmet"), command="test")
+    move_to_trash(build_plan(dataset="vest"), command="test")
+    with pytest.raises(TrashNotFoundError, match="匹配到 2 批"):
+        restore("20261214", command="test")
+    with pytest.raises(TrashNotFoundError, match="没有编号为"):
+        restore("20990101", command="test")
+    assert restore("20261214-10", command="test").batch_id == "20261214-100000-aaaa"
+
+
+def test_tampered_manifest_is_refused(workspace, make_run):
+    """清单被改成指向工作区之外：恢复前检查，一项都不动。"""
+    make_run("helmet")
+    batch = move_to_trash(build_plan(dataset="helmet"), command="test")
+    info = read_json(batch.dir / trash.MANIFEST)
+    info["items"][0]["rel"] = "../outside"
+    (batch.dir / trash.MANIFEST).write_text(__import__("json").dumps(info), encoding="utf-8")
+    with pytest.raises(ProtectedPathError, match="受保护"):
+        restore(batch.id, command="test")
+    assert batch.stored("runs/helmet").is_dir()

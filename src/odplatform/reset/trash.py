@@ -12,7 +12,9 @@
 2. 只移动、不删除：在同一块磁盘上，移动只是改个名字，瞬间完成、不复制数据，也随时可以移回去。
 
 中途出错或按了 Ctrl+C，已经移走的内容按清单放回原处（回滚），清理要么全部完成，要么像没发生过。
-进程被强制结束时来不及回滚，清单会停在 "moving" 状态，事后仍然可以按清单处理。
+进程被强制结束时来不及回滚，清单会停在 "moving" 状态，事后用 restore 按清单放回。
+
+恢复（restore）时与原位置的新内容合并：原位置没有的放回去，同名的不覆盖，留在回收区里报告给用户。
 
 清理不是一次“运行”：它维护的是工作区本身，会移动 runs/ 里的东西。如果把它的记录放在 runs/ 里，
 清理 runs/ 时就会把自己的记录一起移走。所以它的记录写进平台元数据目录：.odp/history.jsonl。
@@ -45,6 +47,10 @@ class TrashError(OdpError):
     """移入回收区的过程中出错。"""
 
 
+class TrashNotFoundError(OdpError):
+    """按编号找不到回收区里的批次，或者编号前缀匹配到了多批。"""
+
+
 @dataclass
 class TrashBatch:
     """回收区里的一批：一次清理移进来的全部内容。
@@ -66,7 +72,10 @@ class TrashBatch:
 
     @property
     def items(self) -> list[dict[str, Any]]:
-        """清单里的各项：area、rel、files、size、state（"pending" 待移动、"moved" 已移入）。"""
+        """清单里的各项：area、rel、files、size、state。
+
+        state："pending" 待移动、"moved" 已移入、"restored" 已放回、"conflict" 有内容因同名没有放回。
+        """
         return self.info["items"]
 
     @property
@@ -167,8 +176,8 @@ def move_to_trash(plan: Plan, *, command: str) -> TrashBatch:
         if not all_back:
             raise TrashError(
                 f"移动 {current} 时出错（{exc}），回滚时也有内容没能放回",
-                hint=f"已移走的内容在 .odp/trash/{batch.id}/{FILES}/ 下，"
-                f"同目录的 {MANIFEST} 写明了每一项原来的位置，请按清单放回",
+                hint=f"已移走的内容留在回收区 {batch.id}（{MANIFEST} 记着每一项原来的位置），"
+                f"排除故障后执行 odp trash restore {batch.id} 放回",
             ) from exc
         if isinstance(exc, OSError):  # 文件被占用、没有权限、跨磁盘……用户能处理的问题
             raise TrashError(
@@ -216,6 +225,136 @@ def list_trash() -> list[TrashBatch]:
             continue
         batches.append(TrashBatch(id=entry.name, dir=entry, info=info))
     return batches
+
+
+@dataclass(frozen=True)
+class RestoreResult:
+    """一次恢复的结果。
+
+    Attributes:
+        batch_id: 恢复的是哪一批。
+        restored: 完整放回原处的项（相对工作区的路径）。
+        merged: 和原位置的新内容合并、但有同名内容没有放回的项。
+        conflicts: 没有放回的具体路径（原位置已有同名内容），它们仍留在回收区里。
+    """
+
+    batch_id: str
+    restored: list[str]
+    merged: list[str]
+    conflicts: list[str]
+
+
+def find_batch(key: str) -> TrashBatch:
+    """按编号或编号的前几位找到回收区里的一批。
+
+    Args:
+        key: 完整编号，或者编号的前几位（只要能唯一确定一批）。
+
+    Raises:
+        TrashNotFoundError: 找不到，或者前缀匹配到了多批。
+    """
+    batches = list_trash()
+    for batch in batches:
+        if batch.id == key:
+            return batch
+    matches = [b for b in batches if key and b.id.startswith(key)]
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise TrashNotFoundError(
+            f"回收区里没有编号为 {key} 的批次", hint="用 odp trash list 查看回收区里有哪些批次"
+        )
+    raise TrashNotFoundError(
+        f"编号前缀 {key} 匹配到 {len(matches)} 批：{'、'.join(b.id for b in matches)}",
+        hint="多写几位编号",
+    )
+
+
+def restore(key: str, *, command: str) -> RestoreResult:
+    """把回收区里的一批放回原处。
+
+    每一项：原位置不存在，就整体放回；原位置已经有了新内容（比如清理之后又训练了一次），就逐项合并：
+    目录和目录继续往里合并，原位置没有的放回去，同名的文件不覆盖，留在回收区里算作冲突。
+    全部放回后删除这一批；有冲突时保留这一批（里面只剩冲突的内容），状态改为 "partial"。
+    那次清理如果中途被强制结束（状态 "moving"），只放回已经移进来的项。
+
+    Args:
+        key: 编号或编号的前几位。
+        command: 触发这次恢复的命令，记进操作历史。
+
+    Returns:
+        恢复结果：完整放回了哪些项、哪些项是合并的、哪些路径因同名留在回收区。
+
+    Raises:
+        TrashNotFoundError: 找不到这一批。
+        ProtectedPathError: 清单里某一项的原位置受保护（清单被改坏了），一项都没有恢复。
+    """
+    batch = find_batch(key)
+    root = get_workspace()
+    for item in batch.items:  # 先全部检查，再动手：清单只是一个文件，可能被改坏
+        reason = protected_reason(root / item["rel"])
+        if reason is not None:
+            raise ProtectedPathError(
+                f"清单里的原位置 {item['rel']} 受保护：{reason}",
+                hint=f"检查 .odp/trash/{batch.id}/{MANIFEST} 是否被改坏；这次没有恢复任何内容",
+            )
+
+    restored: list[str] = []
+    merged: list[str] = []
+    conflicts: list[str] = []
+    for item in batch.items:
+        stored = batch.stored(item["rel"])
+        if not os.path.lexists(stored):  # 看磁盘：这一项没有移进来，或者已经放回过
+            continue
+        before = len(conflicts)
+        _merge_back(stored, root / item["rel"], root, conflicts)
+        if len(conflicts) == before:
+            item["state"] = "restored"
+            restored.append(item["rel"])
+            logger.info("已放回：%s", item["rel"])
+        else:
+            item["state"] = "conflict"
+            merged.append(item["rel"])
+
+    if conflicts:
+        batch.info["status"] = "partial"
+        batch._save()
+    else:
+        shutil.rmtree(batch.dir)  # 内容都放回去了，只剩清单和空目录
+    _record(
+        "restore",
+        command=command,
+        trash_id=batch.id,
+        restored=len(restored),
+        conflicts=len(conflicts),
+        result="partial" if conflicts else "ok",
+    )
+    return RestoreResult(batch_id=batch.id, restored=restored, merged=merged, conflicts=conflicts)
+
+
+def _merge_back(stored: Path, target: Path, root: Path, conflicts: list[str]) -> None:
+    """把回收区里的 stored 放回 target，绝不覆盖 target 已有的内容。
+
+    - target 不存在：整体移回去，一次改名。
+    - 两边都是真正的目录（不是软链接）：逐个子项继续合并，合并完删掉回收区里变空的目录。
+    - 其他情况（同名的文件、文件和目录同名）：不覆盖，stored 留在回收区，记为冲突。
+    """
+    if not os.path.lexists(target):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _move(stored, target)
+        return
+    if _real_dir(stored) and _real_dir(target):
+        for child in sorted(stored.iterdir()):
+            _merge_back(child, target / child.name, root, conflicts)
+        if not any(stored.iterdir()):
+            stored.rmdir()  # rmdir 只能删空目录：万一里面还有东西，它会报错而不是删掉
+        return
+    conflicts.append(Path(os.path.relpath(target, root)).as_posix())
+
+
+def _real_dir(path: Path) -> bool:
+    """是真正的目录，而不是指向目录的软链接：软链接不往里合并，免得把东西放进链接指向的地方。"""
+    return path.is_dir() and not path.is_symlink()
 
 
 def _roll_back(batch: TrashBatch, root: Path) -> bool:

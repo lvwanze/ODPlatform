@@ -24,6 +24,7 @@ from odplatform.common.logs import setup_logging
 LAZY_COMMANDS: dict[str, str] = {
     "init": "odplatform.cli.init_cmd:init_cmd",
     "runs": "odplatform.cli.runs_cmd:runs",
+    "reset": "odplatform.cli.reset_cmd:reset_cmd",
 }
 
 

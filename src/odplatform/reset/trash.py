@@ -23,7 +23,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from odplatform.common.fileio import append_jsonl, write_json
 from odplatform.common.naming import new_run_id
@@ -144,8 +143,8 @@ def _record(action: str, **fields: Any) -> None:
 
 
 def _now() -> str:
-    """带时区的当前时间，固定东八区。"""
-    return datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")
+    """带时区的当前时间，精确到秒，例如 2026-12-14T10:30:12+08:00。"""
+    return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 def _user() -> str:

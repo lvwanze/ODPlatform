@@ -9,7 +9,7 @@ import click
 
 from odplatform.cli.table import format_table
 from odplatform.reset.plan import Plan, build_plan
-from odplatform.reset.trash import move_to_trash, list_trash
+from odplatform.reset.trash import list_trash, move_to_trash
 
 STATUS_TEXT = {"moving": "未完成", "done": "已移入"}  # 清单里的状态写成人话
 

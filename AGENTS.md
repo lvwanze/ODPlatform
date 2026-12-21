@@ -39,14 +39,15 @@ AI 助手开始工作前会读取本文件，所以规则要写得具体、可�
 7. 用户能自己处理的错误，抛 `OdpError` 的子类，写清说明（发生了什么）和提示（怎么改）。业务代码里不调用 `sys.exit`，失败一律用异常表达。
 8. 路径一律通过 `odplatform.common.paths` 取得（`get_workspace()`、`area_dir()`、`runs_dir()` 等），不写 `Path("runs/...")` 这样的相对路径，也不自己拼工作区里的目录。新子命令写在 `src/odplatform/cli/` 下，在 `cli/app.py` 的 `LAZY_COMMANDS` 中登记（按需导入）。
 9. 依赖方向：命令行 → 功能模块 → 基础层 `odplatform.common`。基础层只依赖自己（和根包 `odplatform`），不依赖命令行；只有命令行自己可以导入命令行。`tests/test_architecture.py` 会检查。导入一律写绝对导入（`from odplatform.common.errors import ...`），不写 `from . import`、`from .. import`：架构测试按模块的完整名字判断方向，相对导入由 ruff 拦下。
+   - 功能模块（如 `odplatform.reset`）是 `odplatform` 下的子包，只依赖基础层，不依赖命令行。面向用户、有自己命令和规则的功能放进功能模块；只有“不含视觉知识、并且现在就有别的模块要用”的工具才放进基础层。
+   - 功能模块自己的错误类型定义在功能模块里（继承 `OdpError`），不放进 `common/errors.py`：基础层不能知道上层有哪些功能。
 10. 会变成目录名的名称（数据集名、阶段名等）一律先用 `odplatform.common.naming.check_name` 检查；不合法就报错，不悄悄改名。运行编号只用 `new_run_id()` 生成，不自己拼时间字符串。
 11. 读写文件一律通过 `odplatform.common.fileio`：整文件写入用原子写入（`atomic_write_text`、`write_json`、`write_yaml`），增长型记录用 JSON Lines（`append_jsonl`），表格用 `append_csv_row`，人写的配置用 `read_yaml`。不直接 `open(...).write(...)`。程序不改写人写的配置文件。
 12. 不写 `print`。命令的结果用 `click.echo` 写标准输出；过程信息用日志：模块开头写 `logger = logging.getLogger(__name__)`，不在业务代码里配置日志（配置只在命令行入口调用 `setup_logging` 一次）。
 13. 每一次“运行”（数据处理、训练、评估、推理……）都放在 `with start_run(...) as run:` 中执行：产物路径用 `run.path()` 获取，关键结果写进 `run.summary`，用到的其他运行或数据用 `run.add_input()` 记录。不要自己在 `runs/` 下建目录。
 14. 计时一律用 `odplatform.common.perf` 的 `timer` / `timed` / `benchmark`，不手写 `time.perf_counter()` 相减。
-15. 工作区里的每个区域都登记在 `odplatform.common.paths.AREAS`。需要新的位置存放生成物时：先在 `AREAS` 登记一行（能否清理、用途），再在 `.gitignore` 加一行 `/区域名/`，然后用 `area_dir()` 取得路径。不登记不许写入；不能重新生成的东西（原始数据、人写的配置）不许登记为可清理。
+15. 工作区里的每个区域都登记在 `odplatform.common.paths.AREAS`。需要新的位置存放生成物时：先在 `AREAS` 登记一行（能否清理、是否按数据集分目录、用途），再在 `.gitignore` 加一行 `/区域名/`，然后用 `area_dir()` 取得路径。不登记不许写入；不能重新生成的东西（原始数据、人写的配置）不许登记为可清理。
 16. 任何删除或移动工作区内容的代码，动手前都要用 `paths.is_protected()` 检查，受保护的一律拒绝。不能重新生成的东西除了在区域表里登记为不可清理，还要加进 `paths.PROTECTED`：两道检查分开维护，一处写错另一处还能挡住。
-
 
 ## 4. 完成一项改动之前
 

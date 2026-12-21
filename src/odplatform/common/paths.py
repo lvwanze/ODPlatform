@@ -31,19 +31,21 @@ class Area:
     Attributes:
         name: 相对工作区根目录的路径，用正斜杠分隔，例如 "runs"、".odp"。
         cleanable: 能不能清理。只有能从原始数据和代码重新生成的内容（生成区）才能清理。
+        by_dataset: 内部是否按数据集分子目录（<区域>/<数据集>/…），决定 --dataset 能不能清理它。
         note: 用途说明，写给人看。
     """
 
     name: str
     cleanable: bool
+    by_dataset: bool
     note: str
 
 
 # 区域表（ADR 0012）：工作区里每一个区域都在这里登记一行，初始化和清理都只读这张表。
 # 规矩：以后任何阶段需要新的位置存放生成物，先在这里登记，再加进 .gitignore，然后才能写入。
 AREAS: dict[str, Area] = {
-    "runs": Area("runs", cleanable=True, note="运行记录与产物"),
-    ".odp": Area(".odp", cleanable=False, note="平台元数据：操作历史、回收区"),
+    "runs": Area("runs", cleanable=True, by_dataset=True, note="运行记录与产物"),
+    ".odp": Area(".odp", cleanable=False, by_dataset=False, note="平台元数据：操作历史、回收区"),
 }
 
 MARKER_TEMPLATE = """\

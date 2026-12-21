@@ -9,6 +9,7 @@ import logging
 import pytest
 
 from odplatform.common import paths
+from odplatform.common.run import start_run
 
 
 @pytest.fixture
@@ -34,3 +35,27 @@ def _restore_logging():
             handler.close()
     root.setLevel(saved[1])
     pkg.setLevel(saved[2])
+
+
+"""清理功能测试的公共夹具。"""
+
+
+@pytest.fixture
+def make_run(workspace):
+    """造一次运行记录：用 start_run 真实地创建运行目录，再写入几个产物文件，返回运行目录。
+
+    用法：``make_run("helmet")``、``make_run(None, stage="check")``、
+    ``make_run("helmet", files={"weights/best.pt": 2048})``（文件名 -> 字节数）。
+    """
+
+    def make(
+        dataset: str | None = "helmet",
+        stage: str = "train",
+        files: dict[str, int] | None = None,
+    ) -> Path:
+        with start_run(stage, dataset=dataset, command="pytest") as run:
+            for name, size in (files or {"weights/best.pt": 2048}).items():
+                run.path(*name.split("/")).write_bytes(b"0" * size)
+        return run.dir
+
+    return make

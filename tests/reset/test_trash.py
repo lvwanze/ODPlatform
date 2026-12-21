@@ -1,5 +1,6 @@
 """回收区：清单先行，只移动不删除，每次操作都留下记录。"""
 
+import logging
 import os
 
 import pytest
@@ -8,7 +9,7 @@ from odplatform.common import paths
 from odplatform.common.fileio import read_json, read_jsonl
 from odplatform.reset import trash
 from odplatform.reset.plan import ProtectedPathError, build_plan
-from odplatform.reset.trash import TrashError, move_to_trash
+from odplatform.reset.trash import TrashError, list_trash, move_to_trash
 
 
 def test_items_move_into_trash_keeping_relative_paths(workspace, make_run):
@@ -161,3 +162,44 @@ def test_failed_rollback_keeps_the_batch(workspace, make_run, monkeypatch):
     assert read_json(batch_dir / trash.MANIFEST)["status"] == "moving"
     assert (batch_dir / "files" / "runs" / "_workspace").is_dir()
     assert read_jsonl(paths.history_file())[0]["result"] == "partial"
+
+
+# ---------------------------------------------------------------- 第 9 步：查看回收区
+@pytest.fixture
+def fixed_ids(monkeypatch):
+    """让回收区编号按给定的顺序生成，测试结果可预期。"""
+    ids = iter(["20261214-100000-aaaa", "20261214-110000-bbbb", "20261214-120000-cccc"])
+    monkeypatch.setattr(trash, "new_run_id", lambda: next(ids))
+
+
+def test_list_trash_newest_first(workspace, make_run, fixed_ids):
+    """回收区里的批次按时间倒序列出，带范围、文件数、大小和状态。"""
+    make_run("helmet")
+    make_run("vest")
+    move_to_trash(build_plan(dataset="helmet"), command="test")
+    move_to_trash(build_plan(dataset="vest"), command="test")
+    batches = list_trash()
+    assert [b.id for b in batches] == ["20261214-110000-bbbb", "20261214-100000-aaaa"]
+    assert batches[0].scope == "dataset:vest"
+    assert batches[0].status == "done"
+    assert batches[0].files > 0 and batches[0].size > 0
+    assert batches[0].created_at
+
+
+def test_list_trash_when_empty(workspace):
+    """还没有清理过：回收区不存在，返回空列表。"""
+    assert list_trash() == []
+
+
+def test_list_trash_skips_unreadable_and_foreign_entries(workspace, make_run, fixed_ids, caplog):
+    """清单写坏了的批次跳过并警告；名字不是编号的目录不认。"""
+    make_run("helmet")
+    good = move_to_trash(build_plan(dataset="helmet"), command="test")
+    broken = workspace / ".odp" / "trash" / "20261214-090000-dead"
+    broken.mkdir()
+    (broken / trash.MANIFEST).write_text("{ 写坏了", encoding="utf-8")
+    (workspace / ".odp" / "trash" / "notes").mkdir()
+    with caplog.at_level(logging.WARNING):
+        batches = list_trash()
+    assert [b.id for b in batches] == [good.id]
+    assert "20261214-090000-dead" in caplog.text

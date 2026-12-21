@@ -1,4 +1,4 @@
-"""odp reset：清理工作区里的生成物（ADR 0012）。
+"""odp reset 与 odp trash：清理工作区里的生成物，管理回收区（ADR 0012）。
 
 默认 dry-run（演练模式）：只列出将要处理的内容，不改动任何文件；加 --yes 才执行，
 执行时移入回收区，不直接删除。
@@ -7,8 +7,11 @@
 
 import click
 
+from odplatform.cli.table import format_table
 from odplatform.reset.plan import Plan, build_plan
-from odplatform.reset.trash import move_to_trash
+from odplatform.reset.trash import move_to_trash, list_trash
+
+STATUS_TEXT = {"moving": "未完成", "done": "已移入"}  # 清单里的状态写成人话
 
 
 def _size(n: int) -> str:
@@ -75,3 +78,35 @@ def reset_cmd(dataset: str | None, all_areas: bool, yes: bool) -> None:
         click.echo(line)
     click.echo(_total(plan))
     click.echo(f"回收区位置：.odp/trash/{batch.id}/")
+
+
+@click.group("trash")
+def trash_group() -> None:
+    """查看和管理回收区。"""
+
+
+@trash_group.command("list")
+def trash_list_cmd() -> None:
+    """列出回收区里的每一批，新的在前。"""
+    batches = list_trash()
+    if not batches:
+        click.echo("回收区是空的。")
+        return
+    header = ["编号", "时间", "范围", "项数", "文件数", "大小", "状态"]
+    rows = [
+        [
+            b.id,
+            b.created_at[:19].replace("T", " "),
+            # 2026-12-14T10:30:12+08:00 -> 2026-12-14 10:30:12
+            _scope_text(b.scope),
+            str(len(b.items)),
+            f"{b.files:,}",
+            _size(b.size),
+            STATUS_TEXT.get(b.status, b.status),
+        ]
+        for b in batches
+    ]
+    for line in format_table(header, rows):
+        click.echo(line)
+    if any(b.status == "moving" for b in batches):
+        click.echo("“未完成”表示那次清理的进程被强制结束了，清单里记着每一项原来的位置。")

@@ -109,3 +109,23 @@ def test_reset_failure_shows_error_and_hint(workspace, make_run, monkeypatch):
     assert "错误：" in result.stderr
     assert "提示：" in result.stderr
     assert (workspace / "runs" / "helmet").is_dir()
+
+
+# ---------------------------------------------------------------- 第 9 步：odp trash list
+def test_trash_list_shows_batches(workspace, make_run):
+    """清理之后，odp trash list 能看到这一批：编号、范围、状态。"""
+    make_run("helmet")
+    reset("--dataset", "helmet", "--yes")
+    result = CliRunner().invoke(cli, ["trash", "list"])
+    assert result.exit_code == 0
+    [batch_dir] = (workspace / ".odp" / "trash").iterdir()
+    assert batch_dir.name in result.stdout
+    assert "数据集 helmet" in result.stdout
+    assert "已移入" in result.stdout
+
+
+def test_trash_list_when_empty(workspace):
+    """回收区是空的：说一声。"""
+    result = CliRunner().invoke(cli, ["trash", "list"])
+    assert result.exit_code == 0
+    assert "回收区是空的" in result.stdout

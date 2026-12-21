@@ -29,9 +29,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from odplatform.common.errors import OdpError
-from odplatform.common.fileio import append_jsonl, write_json
-from odplatform.common.naming import new_run_id
+from odplatform.common.errors import FileFormatError, OdpError
+from odplatform.common.fileio import append_jsonl, read_json, write_json
+from odplatform.common.naming import is_run_id, new_run_id
 from odplatform.common.paths import get_workspace, history_file, protected_reason, trash_dir
 from odplatform.reset.plan import Plan, ProtectedPathError
 
@@ -60,9 +60,34 @@ class TrashBatch:
     info: dict[str, Any]
 
     @property
+    def status(self) -> str:
+        """清单状态。"moving"：正在移入（停在这里说明中途被强制结束）；"done"：已全部移入。"""
+        return self.info["status"]
+
+    @property
     def items(self) -> list[dict[str, Any]]:
         """清单里的各项：area、rel、files、size、state（"pending" 待移动、"moved" 已移入）。"""
         return self.info["items"]
+
+    @property
+    def created_at(self) -> str:
+        """清理的时间，例如 "2026-12-14T10:30:12+08:00"。"""
+        return self.info["created_at"]
+
+    @property
+    def scope(self) -> str:
+        """清理范围，"dataset:<名称>" 或 "all"。"""
+        return self.info["scope"]
+
+    @property
+    def files(self) -> int:
+        """这一批的文件数。"""
+        return sum(item["files"] for item in self.items)
+
+    @property
+    def size(self) -> int:
+        """这一批的字节数。"""
+        return sum(item["size"] for item in self.items)
 
     def stored(self, rel: str) -> Path:
         """某一项在回收区里的位置：<这一批>/files/<原来的相对路径>。"""
@@ -166,6 +191,31 @@ def move_to_trash(plan: Plan, *, command: str) -> TrashBatch:
         result="ok",
     )
     return batch
+
+
+def list_trash() -> list[TrashBatch]:
+    """列出回收区里的每一批，新的在前。
+
+    只认名字是编号格式的目录。某一批的清单读不出来时跳过它并记一条警告：
+    一批坏了，不应该影响查看其他批。
+
+    Returns:
+        回收区里的各批；回收区不存在或为空时返回空列表。
+    """
+    folder = trash_dir()
+    if not folder.is_dir():
+        return []
+    batches: list[TrashBatch] = []
+    for entry in sorted(folder.iterdir(), reverse=True):  # 编号以时间开头：倒序就是新的在前
+        if not entry.is_dir() or not is_run_id(entry.name):
+            continue
+        try:
+            info = read_json(entry / MANIFEST)
+        except (OSError, FileFormatError):  # 清单不存在，或者写坏了
+            logger.warning("回收区里的 %s 没有可读的清单，已跳过", entry.name)
+            continue
+        batches.append(TrashBatch(id=entry.name, dir=entry, info=info))
+    return batches
 
 
 def _roll_back(batch: TrashBatch, root: Path) -> bool:

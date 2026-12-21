@@ -1,23 +1,13 @@
 """odp runs：查看运行记录。"""
 
 import json
-import unicodedata
 
 import click
 
+from odplatform.cli.table import format_table
 from odplatform.common.runs import find_run, list_runs
 
 STATUS_TEXT = {"running": "运行中", "succeeded": "成功", "failed": "失败", "interrupted": "已中断"}
-
-
-def _width(text: str) -> int:
-    """字符串在终端里占几格：汉字等全角字符占 2 格。"""
-    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
-
-
-def _pad(text: str, width: int) -> str:
-    """按显示宽度补空格左对齐，中文表头也能对齐。"""
-    return text + " " * max(width - _width(text), 0)
 
 
 def _time(info: dict) -> str:
@@ -57,9 +47,8 @@ def list_cmd(dataset: str | None, stage: str | None, status: str | None, as_json
     rows = [
         [i["ref"], STATUS_TEXT.get(i["status"], i["status"]), _time(i), _duration(i)] for i in items
     ]
-    widths = [max(_width(row[c]) for row in [header, *rows]) for c in range(len(header))]
-    for row in [header, *rows]:
-        click.echo("  ".join(_pad(cell, w) for cell, w in zip(row, widths, strict=True)).rstrip())
+    for line in format_table(header, rows):
+        click.echo(line)
 
 
 @runs.command("show")

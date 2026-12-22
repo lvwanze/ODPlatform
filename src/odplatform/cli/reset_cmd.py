@@ -8,16 +8,11 @@
 import click
 
 from odplatform.cli.table import format_table
+from odplatform.reset.clean import move_to_trash
+from odplatform.reset.empty import empty_trash, plan_empty
 from odplatform.reset.plan import Plan, build_plan
-from odplatform.reset.trash import (
-    BatchStatus,
-    TrashBatch,
-    empty_trash,
-    list_trash,
-    move_to_trash,
-    plan_empty,
-    restore,
-)
+from odplatform.reset.restore import restore
+from odplatform.reset.trash import BatchStatus, TrashBatch, list_trash
 
 STATUS_TEXT = {  # 状态写成人话
     BatchStatus.MOVING: "未完成",

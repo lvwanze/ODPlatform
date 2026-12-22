@@ -1,0 +1,135 @@
+"""执行清理：清单先行，只移动不删除，每次操作都留下记录。"""
+
+import os
+
+import pytest
+
+from odplatform.common import paths
+from odplatform.common.fileio import read_json, read_jsonl
+from odplatform.reset import trash
+from odplatform.reset.clean import move_to_trash
+from odplatform.reset.errors import ProtectedPathError, TrashError
+from odplatform.reset.plan import build_plan
+
+
+def test_items_move_into_trash_keeping_relative_paths(workspace, make_run):
+    """每一项移进 .odp/trash/<编号>/files/，保持原来的相对路径；其他数据集和区域目录不动。"""
+    run = make_run("helmet")
+    make_run("vest")
+    batch = move_to_trash(build_plan(dataset="helmet"), command="test")
+    assert not (workspace / "runs" / "helmet").exists()
+    assert (workspace / "runs" / "vest").is_dir()
+    assert (workspace / "runs").is_dir()  # 区域目录本身保留
+    moved = batch.stored(run.relative_to(workspace).as_posix())
+    assert (moved / "run.json").is_file()
+
+
+def test_manifest_is_done_after_every_item_moved(workspace, make_run):
+    """全部移完后：清单状态为 done，每一项都是 moved。"""
+    make_run("helmet")
+    batch = move_to_trash(build_plan(dataset="helmet"), command="test")
+    info = read_json(batch.dir / trash.MANIFEST)
+    assert info["status"] == "done"
+    assert [item["state"] for item in info["items"]] == ["moved"]
+
+
+def test_manifest_is_written_before_anything_moves(workspace, make_run, monkeypatch):
+    """清单先行：第一次移动发生时，清单已经在磁盘上，记录的状态是“待移动”。"""
+    make_run("helmet")
+    seen = []
+    real_move = trash.move_entry
+
+    def spy(source, target):
+        [manifest] = (workspace / ".odp" / "trash").glob(f"*/{trash.MANIFEST}")
+        seen.append(read_json(manifest)["items"][0]["state"])
+        real_move(source, target)
+
+    monkeypatch.setattr(trash, "move_entry", spy)
+    move_to_trash(build_plan(dataset="helmet"), command="test")
+    assert seen == ["pending"]
+
+
+def test_history_records_the_operation(workspace, make_run):
+    """操作历史追加一行：动作、命令、范围、回收区编号、结果。"""
+    make_run("helmet")
+    batch = move_to_trash(build_plan(dataset="helmet"), command="odp reset --dataset helmet --yes")
+    [record] = read_jsonl(paths.history_file())
+    assert record["action"] == "reset"
+    assert record["command"] == "odp reset --dataset helmet --yes"
+    assert record["trash_id"] == batch.id
+    assert record["scope"] == "dataset:helmet"
+    assert record["result"] == "ok"
+
+
+def test_empty_plan_is_rejected(workspace):
+    """计划为空：调用方应当先判断，传进来就是程序缺陷。"""
+    with pytest.raises(ValueError):
+        move_to_trash(build_plan(dataset="helmet"), command="test")
+
+
+def test_protected_item_is_refused_before_moving(workspace, make_run):
+    """计划生成之后磁盘变了（runs/helmet 变成了一个代码仓库）：执行前复查，一项都不移动。"""
+    make_run("helmet")
+    plan = build_plan(dataset="helmet")
+    (workspace / "runs" / "helmet" / ".git").mkdir()
+    with pytest.raises(ProtectedPathError):
+        move_to_trash(plan, command="test")
+    assert (workspace / "runs" / "helmet").is_dir()
+    assert not (workspace / ".odp" / "trash").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows 上创建软链接需要额外权限")
+def test_symlink_is_moved_but_its_target_is_untouched(workspace, tmp_path):
+    """移动的是软链接本身，它指向的数据原地不动。"""
+    precious = tmp_path / "precious"
+    precious.mkdir()
+    (precious / "a.jpg").write_bytes(b"x")
+    (workspace / "runs" / "helmet").mkdir()
+    (workspace / "runs" / "helmet" / "raw").symlink_to(precious, target_is_directory=True)
+    batch = move_to_trash(build_plan(dataset="helmet"), command="test")
+    assert batch.stored("runs/helmet/raw").is_symlink()
+    assert (precious / "a.jpg").read_bytes() == b"x"
+
+
+# ---------------------------------------------------------------- 第 7 步：中途失败与回滚
+def test_failure_midway_rolls_everything_back(workspace, make_run, fail_moves):
+    """第二项移动失败：第一项放回原处，回收区不留这一批，历史记下“已回滚”。"""
+    make_run("helmet")
+    make_run(None, stage="check")  # 计划有两项：runs/_workspace、runs/helmet
+    fail_moves(PermissionError("文件正被另一个程序使用"), into={"runs/helmet"})
+    with pytest.raises(TrashError) as caught:
+        move_to_trash(build_plan(all_areas=True), command="test")
+    assert "runs/helmet" in caught.value.message
+    assert "放回了原处" in caught.value.hint
+    assert (workspace / "runs" / "_workspace").is_dir()
+    assert (workspace / "runs" / "helmet").is_dir()
+    assert list((workspace / ".odp" / "trash").iterdir()) == []
+    [record] = read_jsonl(paths.history_file())
+    assert record["result"] == "rolled_back"
+    assert "PermissionError" in record["error"]
+
+
+def test_ctrl_c_midway_rolls_back_and_reraises(workspace, make_run, fail_moves):
+    """移动中按 Ctrl+C：先放回，再把 KeyboardInterrupt 原样抛出（命令行据此返回退出码 130）。"""
+    make_run("helmet")
+    make_run(None, stage="check")
+    fail_moves(KeyboardInterrupt(), into={"runs/helmet"})
+    with pytest.raises(KeyboardInterrupt):
+        move_to_trash(build_plan(all_areas=True), command="test")
+    assert (workspace / "runs" / "_workspace").is_dir()
+    assert (workspace / "runs" / "helmet").is_dir()
+
+
+def test_failed_rollback_keeps_the_batch(workspace, make_run, fail_moves):
+    """连放回都失败了：保留这一批和清单（状态停在 moving），提示说明内容在哪、怎么处理。"""
+    make_run("helmet")
+    make_run(None, stage="check")
+    # 移入 helmet 时出错，回滚时放回 _workspace 也出错
+    fail_moves(OSError("磁盘出错"), into={"runs/helmet"}, back={"runs/_workspace"})
+    with pytest.raises(TrashError) as caught:
+        move_to_trash(build_plan(all_areas=True), command="test")
+    assert trash.MANIFEST in caught.value.hint
+    [batch_dir] = (workspace / ".odp" / "trash").iterdir()
+    assert read_json(batch_dir / trash.MANIFEST)["status"] == "moving"
+    assert (batch_dir / "files" / "runs" / "_workspace").is_dir()
+    assert read_jsonl(paths.history_file())[0]["result"] == "partial"

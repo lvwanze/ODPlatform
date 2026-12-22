@@ -27,6 +27,7 @@ import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,23 @@ DELETING = ".deleting"  # 正在永久删除的批次，目录名先加上这个
 
 class TrashNotFoundError(OdpError):
     """按编号找不到回收区里的批次，或者编号前缀匹配到了多批。"""
+
+
+class BatchStatus(StrEnum):
+    """一批的状态，记在清单的 status 里。StrEnum 的成员就是字符串，写进 JSON 还是原来的写法。"""
+
+    MOVING = "moving"  # 正在移入；停在这里，说明那次清理的进程被强制结束了
+    DONE = "done"  # 已全部移入
+    PARTIAL = "partial"  # 恢复过，有内容因原位置已有同名内容而留在回收区
+
+
+class ItemState(StrEnum):
+    """清单里每一项的状态，记在 state 里。"""
+
+    PENDING = "pending"  # 待移动
+    MOVED = "moved"  # 已移入回收区
+    RESTORED = "restored"  # 已放回原处
+    CONFLICT = "conflict"  # 有内容因原位置已有同名内容，没有放回
 
 
 @dataclass
@@ -100,9 +118,66 @@ class TrashBatch:
         """某一项在回收区里的位置：<这一批>/files/<原来的相对路径>。"""
         return self.dir / FILES / rel
 
-    def _save(self) -> None:
+    def mark(self, rel: str, state: ItemState) -> None:
+        """把清单里 rel 这一项的状态改为 state。只改内存里的清单，什么时候保存由调用方决定。
+
+        清单的字段和取值只在这个文件里出现：别的文件不直接改 info 里的字典，而是调用这里的方法。
+
+        Raises:
+            KeyError: 清单里没有这一项。这是程序缺陷。
+        """
+        for item in self.items:
+            if item["rel"] == rel:
+                item["state"] = state
+                return
+        raise KeyError(rel)
+
+    def set_status(self, status: BatchStatus) -> None:
+        """把这一批的状态改为 status。只改内存里的清单，什么时候保存由调用方决定。"""
+        self.info["status"] = status
+
+    def save(self) -> None:
         """把清单写回磁盘。走原子写入：断电也不会留下半份清单。"""
         write_json(self.dir / MANIFEST, self.info)
+
+
+def create_batch(plan: Plan, *, command: str) -> TrashBatch:
+    """为一次清理在回收区里建一批，并把清单写到磁盘。
+
+    清单先行：返回时清单已经在磁盘上，状态为 "moving"，每一项都是 "pending"，而一个文件都还没有动。
+
+    Args:
+        plan: 要执行的清理计划。
+        command: 触发这次清理的命令，记进清单，例如 "odp reset --dataset helmet --yes"。
+
+    Returns:
+        新建的批次。
+    """
+    batch_id = new_run_id()  # 编号与运行编号同一格式：按名字排序就是按时间排序
+    batch = TrashBatch(
+        id=batch_id,
+        dir=trash_dir() / batch_id,
+        info={
+            "id": batch_id,
+            "command": command,
+            "scope": plan.scope,
+            "created_at": history.timestamp(),  # 和操作历史同一种写法，两边可以直接对照
+            "status": BatchStatus.MOVING,
+            "items": [
+                {
+                    "area": i.area,
+                    "rel": i.rel,
+                    "files": i.files,
+                    "size": i.size,
+                    "state": ItemState.PENDING,
+                }
+                for i in plan.items
+            ],
+        },
+    )
+    batch.dir.mkdir(parents=True)  # 不加 exist_ok：万一编号撞上已有的批次，报错而不是混在一起
+    batch.save()
+    return batch
 
 
 def move_to_trash(plan: Plan, *, command: str) -> TrashBatch:
@@ -132,25 +207,7 @@ def move_to_trash(plan: Plan, *, command: str) -> TrashBatch:
                 f"{item.rel} 受保护：{reason}", hint="清理已停止，没有移动任何内容"
             )
 
-    batch_id = new_run_id()  # 编号与运行编号同一格式：按名字排序就是按时间排序
-    batch = TrashBatch(
-        id=batch_id,
-        dir=trash_dir() / batch_id,
-        info={
-            "id": batch_id,
-            "command": command,
-            "scope": plan.scope,
-            "created_at": history.timestamp(),
-            "status": "moving",
-            "items": [
-                {"area": i.area, "rel": i.rel, "files": i.files, "size": i.size, "state": "pending"}
-                for i in plan.items
-            ],
-        },
-    )
-    batch.dir.mkdir(parents=True)  # 不加 exist_ok：万一编号撞上已有的批次，报错而不是混在一起
-    batch._save()  # 清单先行：一个文件都还没动，清单已经在磁盘上了
-
+    batch = create_batch(plan, command=command)  # 清单先行：一个文件都还没动
     current = ""
     try:
         for item in batch.items:
@@ -158,9 +215,9 @@ def move_to_trash(plan: Plan, *, command: str) -> TrashBatch:
             target = batch.stored(item["rel"])
             target.parent.mkdir(parents=True, exist_ok=True)
             logger.info("移入回收区：%s", item["rel"])
-            _move(root / item["rel"], target)
-            item["state"] = "moved"
-            batch._save()  # 每移完一项就更新清单，清单始终反映真实进度
+            move_entry(root / item["rel"], target)
+            batch.mark(item["rel"], ItemState.MOVED)
+            batch.save()  # 每移完一项就更新清单，清单始终反映真实进度
     except BaseException as exc:  # 用 BaseException：Ctrl+C（KeyboardInterrupt）也要回滚
         all_back = _roll_back(batch, root)
         history.record(
@@ -185,8 +242,8 @@ def move_to_trash(plan: Plan, *, command: str) -> TrashBatch:
             ) from exc
         raise  # Ctrl+C 和程序缺陷：回滚之后原样抛出
 
-    batch.info["status"] = "done"
-    batch._save()
+    batch.set_status(BatchStatus.DONE)
+    batch.save()
     history.record(
         "reset",
         command=command,
@@ -307,16 +364,16 @@ def restore(key: str, *, command: str) -> RestoreResult:
         before = len(conflicts)
         _merge_back(stored, root / item["rel"], root, conflicts)
         if len(conflicts) == before:
-            item["state"] = "restored"
+            batch.mark(item["rel"], ItemState.RESTORED)
             restored.append(item["rel"])
             logger.info("已放回：%s", item["rel"])
         else:
-            item["state"] = "conflict"
+            batch.mark(item["rel"], ItemState.CONFLICT)
             merged.append(item["rel"])
 
     if conflicts:
-        batch.info["status"] = "partial"
-        batch._save()
+        batch.set_status(BatchStatus.PARTIAL)
+        batch.save()
     else:
         shutil.rmtree(batch.dir)  # 内容都放回去了，只剩清单和空目录
     history.record(
@@ -339,7 +396,7 @@ def _merge_back(stored: Path, target: Path, root: Path, conflicts: list[str]) ->
     """
     if not os.path.lexists(target):
         target.parent.mkdir(parents=True, exist_ok=True)
-        _move(stored, target)
+        move_entry(stored, target)
         return
     if _real_dir(stored) and _real_dir(target):
         for child in sorted(stored.iterdir()):
@@ -455,8 +512,8 @@ def _roll_back(batch: TrashBatch, root: Path) -> bool:
         if not os.path.lexists(stored):  # 这一项还没移走，或者正是移动失败的那一项
             continue
         try:
-            _move(stored, root / item["rel"])
-            item["state"] = "pending"
+            move_entry(stored, root / item["rel"])
+            batch.mark(item["rel"], ItemState.PENDING)
             logger.info("已放回：%s", item["rel"])
         except OSError:
             all_back = False
@@ -464,13 +521,25 @@ def _roll_back(batch: TrashBatch, root: Path) -> bool:
     if all_back:
         shutil.rmtree(batch.dir)
     else:
-        batch._save()
+        batch.save()
     return all_back
 
 
-def _move(source: Path, target: Path) -> None:
-    """移动一个文件或目录；在同一块磁盘上就是改名。
+def move_entry(source: Path, target: Path) -> None:
+    """把一个文件或目录搬到另一个位置；在同一块磁盘上就是改名，耗时与数据量无关。
 
-    单独写成一个函数，测试可以替换它来模拟“移动到一半失败”。
+    内容在工作区和回收区之间的每一次搬动都走这个函数：整个模块只有这一处真正搬动用户的文件，
+    审查时一眼就能看清，测试也靠替换它来模拟“移动到一半失败”。调用方要写 ``trash.move_entry(...)``，
+    通过模块取函数，测试替换才生效。
+
+    用 Path.replace（底层是 os.replace），不用 shutil.move：跨磁盘时 shutil.move 会悄悄变成
+    “复制再删除”，又慢又可能写满磁盘；Path.replace 会直接报错，由调用方收拾。
+
+    Args:
+        source: 要搬的文件或目录。
+        target: 搬到哪里，它的上级目录必须已经存在。
+
+    Raises:
+        OSError: 文件被占用、没有权限、跨磁盘等。
     """
     source.replace(target)

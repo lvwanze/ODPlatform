@@ -10,6 +10,7 @@ import click
 from odplatform.cli.table import format_table
 from odplatform.reset.plan import Plan, build_plan
 from odplatform.reset.trash import (
+    BatchStatus,
     TrashBatch,
     empty_trash,
     list_trash,
@@ -18,7 +19,11 @@ from odplatform.reset.trash import (
     restore,
 )
 
-STATUS_TEXT = {"moving": "未完成", "done": "已移入", "partial": "部分恢复"}  # 清单里的状态写成人话
+STATUS_TEXT = {  # 状态写成人话
+    BatchStatus.MOVING: "未完成",
+    BatchStatus.DONE: "已移入",
+    BatchStatus.PARTIAL: "部分恢复",
+}
 
 
 def _size(n: int) -> str:
@@ -35,7 +40,7 @@ def _scope_text(scope: str) -> str:
     """把计划里的范围写成人话："dataset:helmet" -> "数据集 helmet"，"all" -> "全部生成区"。"""
     if scope.startswith("dataset:"):
         return f"数据集 {scope.removeprefix('dataset:')}"
-    return "全部生成区\n"
+    return "全部生成区"
 
 
 def _plan_lines(plan: Plan) -> list[str]:
@@ -49,7 +54,7 @@ def _plan_lines(plan: Plan) -> list[str]:
 
 def _total(plan: Plan) -> str:
     """合计一行。"""
-    return f"\n共 {len(plan.items)} 项，{plan.files:,} 个文件，{_size(plan.size)}。"
+    return f"共 {len(plan.items)} 项，{plan.files:,} 个文件，{_size(plan.size)}。"
 
 
 def _command(dataset: str | None, all_areas: bool) -> str:
@@ -70,21 +75,20 @@ def reset_cmd(dataset: str | None, all_areas: bool, yes: bool) -> None:
         raise click.UsageError("请指定 --dataset 名称 或 --all，二者选一")
     plan = build_plan(dataset=dataset, all_areas=all_areas)
     if not plan.items:
-        click.echo(f"没有需要清理的内容（范围：{_scope_text(plan.scope)}）。\n")
+        click.echo(f"没有需要清理的内容（范围：{_scope_text(plan.scope)}）。")
         return
     if not yes:
-        click.echo(f"dry-run（演练模式，没有改动任何文件），范围：{_scope_text(plan.scope)} \n")
+        click.echo(f"dry-run（演练模式，没有改动任何文件），范围：{_scope_text(plan.scope)}")
         for line in _plan_lines(plan):
             click.echo(line)
         click.echo(_total(plan))
-        click.echo("确认无误后加 --yes 执行：内容会移入回收区，可以使用odp trash restore恢复。\n")
+        click.echo("确认无误后加 --yes 执行：内容会移入回收区，可以用 odp trash restore 恢复。")
         return
     batch = move_to_trash(plan, command=_command(dataset, all_areas))
-    click.echo(f"已移入回收区，编号 {batch.id}：\n")
+    click.echo(f"已移入回收区，编号 {batch.id}：")
     for line in _plan_lines(plan):
         click.echo(line)
     click.echo(_total(plan))
-    click.echo(f"回收区位置：.odp/trash/{batch.id}/")
     click.echo(f"需要恢复时执行：odp trash restore {batch.id}")
 
 
@@ -94,8 +98,7 @@ def _batch_table(batches: list[TrashBatch]) -> list[str]:
     rows = [
         [
             b.id,
-            b.created_at[:19].replace("T", " "),
-            # 2026-12-14T10:30:12+08:00 -> 2026-12-14 10:30:12
+            b.created_at[:19].replace("T", " "),  # 2026-12-14T10:30:12+08:00 -> 2026-12-14 10:30:12
             _scope_text(b.scope),
             str(len(b.items)),
             f"{b.files:,}",
@@ -121,7 +124,7 @@ def trash_list_cmd() -> None:
         return
     for line in _batch_table(batches):
         click.echo(line)
-    if any(b.status == "moving" for b in batches):
+    if any(b.status == BatchStatus.MOVING for b in batches):
         click.echo(
             "“未完成”表示那次清理的进程被强制结束了：用 odp trash restore <编号> 放回已移走的部分。"
         )

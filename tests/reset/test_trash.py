@@ -9,6 +9,7 @@ import pytest
 
 from odplatform.common import paths
 from odplatform.common.fileio import read_json, read_jsonl, write_json
+from odplatform.common.naming import is_run_id
 from odplatform.reset import trash
 from odplatform.reset.errors import ProtectedPathError, TrashError
 from odplatform.reset.plan import build_plan
@@ -20,6 +21,47 @@ from odplatform.reset.trash import (
     plan_empty,
     restore,
 )
+
+
+def test_create_batch_writes_manifest_before_anything_moves(workspace, make_run):
+    """建批次时清单就写到了磁盘：状态 moving，每一项 pending，原位置的内容一点没动。"""
+    make_run("helmet")
+    plan = build_plan(dataset="helmet")
+    batch = trash.create_batch(plan, command="odp reset --dataset helmet --yes")
+    assert batch.dir.parent == workspace / ".odp" / "trash"
+    info = read_json(batch.dir / trash.MANIFEST)
+    assert info["id"] == batch.id
+    assert info["status"] == "moving"
+    assert info["scope"] == "dataset:helmet"
+    assert info["command"] == "odp reset --dataset helmet --yes"
+    assert [(i["rel"], i["state"]) for i in info["items"]] == [("runs/helmet", "pending")]
+    assert info["items"][0]["files"] == plan.files
+    assert (workspace / "runs" / "helmet").is_dir()
+
+
+def test_batch_id_uses_run_id_format(workspace, make_run):
+    """批次编号与运行编号同一格式：按名字排序就是按时间排序。"""
+    make_run("helmet")
+    batch = trash.create_batch(build_plan(dataset="helmet"), command="test")
+    assert is_run_id(batch.id)
+    assert batch.dir.name == batch.id
+
+
+def test_stored_keeps_the_relative_path(workspace, make_run):
+    """每一项在回收区里保持原来的相对路径：<这一批>/files/<原来的路径>。"""
+    make_run("helmet")
+    batch = trash.create_batch(build_plan(dataset="helmet"), command="test")
+    assert batch.stored("runs/helmet") == batch.dir / trash.FILES / "runs" / "helmet"
+
+
+def test_move_entry_is_a_rename_not_a_copy(workspace, make_run):
+    """同一块磁盘上，搬动只是改名：还是原来那个文件（编号不变），没有复制数据。"""
+    weights = make_run("helmet") / "weights" / "best.pt"
+    inode = weights.stat().st_ino
+    target = workspace / ".odp" / "moved.pt"
+    trash.move_entry(weights, target)
+    assert not weights.exists()
+    assert target.stat().st_ino == inode
 
 
 def test_items_move_into_trash_keeping_relative_paths(workspace, make_run):
@@ -54,24 +96,16 @@ def test_manifest_is_written_before_anything_moves(workspace, make_run, monkeypa
     """清单先行：第一次移动发生时，清单已经在磁盘上，记录的状态是“待移动”。"""
     make_run("helmet")
     seen = []
-    real_move = trash._move
+    real_move = trash.move_entry
 
     def spy(source, target):
         [manifest] = (workspace / ".odp" / "trash").glob(f"*/{trash.MANIFEST}")
         seen.append(read_json(manifest)["items"][0]["state"])
         real_move(source, target)
 
-    monkeypatch.setattr(trash, "_move", spy)
+    monkeypatch.setattr(trash, "move_entry", spy)
     move_to_trash(build_plan(dataset="helmet"), command="test")
     assert seen == ["pending"]
-
-
-def test_moving_is_a_rename_not_a_copy(workspace, make_run):
-    """同一块磁盘上，移动只是改名：还是原来那个文件（编号不变），没有复制数据。"""
-    weights = make_run("helmet") / "weights" / "best.pt"
-    inode = weights.stat().st_ino
-    batch = move_to_trash(build_plan(dataset="helmet"), command="test")
-    assert batch.stored(weights.relative_to(workspace).as_posix()).stat().st_ino == inode
 
 
 def test_history_records_the_operation(workspace, make_run):
@@ -117,25 +151,11 @@ def test_symlink_is_moved_but_its_target_is_untouched(workspace, tmp_path):
 
 
 # ---------------------------------------------------------------- 第 7 步：中途失败与回滚
-def fail_on(monkeypatch, calls, error):
-    """把 trash._move 换成“第 calls 次调用时抛出 error”的版本，模拟移动到一半出错。"""
-    real_move = trash._move
-    count = {"n": 0}
-
-    def flaky(source, target):
-        count["n"] += 1
-        if count["n"] in calls:
-            raise error
-        real_move(source, target)
-
-    monkeypatch.setattr(trash, "_move", flaky)
-
-
-def test_failure_midway_rolls_everything_back(workspace, make_run, monkeypatch):
+def test_failure_midway_rolls_everything_back(workspace, make_run, fail_moves):
     """第二项移动失败：第一项放回原处，回收区不留这一批，历史记下“已回滚”。"""
     make_run("helmet")
     make_run(None, stage="check")  # 计划有两项：runs/_workspace、runs/helmet
-    fail_on(monkeypatch, {2}, PermissionError("文件正被另一个程序使用"))
+    fail_moves(PermissionError("文件正被另一个程序使用"), into={"runs/helmet"})
     with pytest.raises(TrashError) as caught:
         move_to_trash(build_plan(all_areas=True), command="test")
     assert "runs/helmet" in caught.value.message
@@ -148,23 +168,23 @@ def test_failure_midway_rolls_everything_back(workspace, make_run, monkeypatch):
     assert "PermissionError" in record["error"]
 
 
-def test_ctrl_c_midway_rolls_back_and_reraises(workspace, make_run, monkeypatch):
+def test_ctrl_c_midway_rolls_back_and_reraises(workspace, make_run, fail_moves):
     """移动中按 Ctrl+C：先放回，再把 KeyboardInterrupt 原样抛出（命令行据此返回退出码 130）。"""
     make_run("helmet")
     make_run(None, stage="check")
-    fail_on(monkeypatch, {2}, KeyboardInterrupt())
+    fail_moves(KeyboardInterrupt(), into={"runs/helmet"})
     with pytest.raises(KeyboardInterrupt):
         move_to_trash(build_plan(all_areas=True), command="test")
     assert (workspace / "runs" / "_workspace").is_dir()
     assert (workspace / "runs" / "helmet").is_dir()
 
 
-def test_failed_rollback_keeps_the_batch(workspace, make_run, monkeypatch):
+def test_failed_rollback_keeps_the_batch(workspace, make_run, fail_moves):
     """连放回都失败了：保留这一批和清单（状态停在 moving），提示说明内容在哪、怎么处理。"""
     make_run("helmet")
     make_run(None, stage="check")
-    # 第 2 次是移入 helmet，第 3 次是放回 _workspace
-    fail_on(monkeypatch, {2, 3}, OSError("磁盘出错"))
+    # 移入 helmet 时出错，回滚时放回 _workspace 也出错
+    fail_moves(OSError("磁盘出错"), into={"runs/helmet"}, back={"runs/_workspace"})
     with pytest.raises(TrashError) as caught:
         move_to_trash(build_plan(all_areas=True), command="test")
     assert trash.MANIFEST in caught.value.hint
@@ -175,13 +195,6 @@ def test_failed_rollback_keeps_the_batch(workspace, make_run, monkeypatch):
 
 
 # ---------------------------------------------------------------- 第 9 步：查看回收区
-@pytest.fixture
-def fixed_ids(monkeypatch):
-    """让回收区编号按给定的顺序生成，测试结果可预期。"""
-    ids = iter(["20261214-100000-aaaa", "20261214-110000-bbbb", "20261214-120000-cccc"])
-    monkeypatch.setattr(trash, "new_run_id", lambda: next(ids))
-
-
 def test_list_trash_newest_first(workspace, make_run, fixed_ids):
     """回收区里的批次按时间倒序列出，带范围、文件数、大小和状态。"""
     make_run("helmet")
@@ -258,15 +271,14 @@ def test_restore_never_overwrites(workspace, make_run):
     assert (workspace / "runs" / "helmet" / "train").is_dir()  # 不冲突的部分照常放回
 
 
-def test_restore_an_interrupted_batch(workspace, make_run, monkeypatch):
+def test_restore_an_interrupted_batch(workspace, make_run, fail_moves, monkeypatch):
     """那次清理中途出了事、回滚也失败（清单停在 moving）：恢复时放回已经移进来的部分。"""
     make_run("helmet")
     make_run(None, stage="check")
-    real_move = trash._move
-    fail_on(monkeypatch, {2, 3}, OSError("磁盘出错"))
+    real_move = fail_moves(OSError("磁盘出错"), into={"runs/helmet"}, back={"runs/_workspace"})
     with pytest.raises(TrashError):
         move_to_trash(build_plan(all_areas=True), command="test")
-    monkeypatch.setattr(trash, "_move", real_move)  # 故障排除了：换回真正的移动
+    monkeypatch.setattr(trash, "move_entry", real_move)  # 故障排除了：换回真正的搬动
     [batch] = list_trash()
     result = restore(batch.id, command="test")
     assert result.restored == ["runs/_workspace"]

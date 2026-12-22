@@ -4,7 +4,6 @@ from click.testing import CliRunner
 
 from odplatform.cli import cli
 from odplatform.common.fileio import read_jsonl
-from odplatform.reset import trash
 
 
 def reset(*args):
@@ -96,14 +95,10 @@ def test_reset_is_not_a_run(workspace, make_run):
 
 
 # ---------------------------------------------------------------- 第 7 步：失败时说人话
-def test_reset_failure_shows_error_and_hint(workspace, make_run, monkeypatch):
+def test_reset_failure_shows_error_and_hint(workspace, make_run, fail_moves):
     """移动失败：显示“错误：……”“提示：……”，退出码 1，内容仍在原处。"""
     make_run("helmet")
-
-    def broken(source, target):
-        raise PermissionError("文件正被另一个程序使用")
-
-    monkeypatch.setattr(trash, "_move", broken)
+    fail_moves(PermissionError("文件正被另一个程序使用"), into={"runs/helmet"})
     result = reset("--dataset", "helmet", "--yes")
     assert result.exit_code == 1
     assert "错误：" in result.stderr

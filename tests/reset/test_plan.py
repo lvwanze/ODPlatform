@@ -7,7 +7,7 @@ import pytest
 from odplatform.common import paths
 from odplatform.common.errors import InvalidNameError
 from odplatform.reset.errors import ProtectedPathError
-from odplatform.reset.plan import build_plan
+from odplatform.reset.plan import build_plan, describe_scope
 
 
 def snapshot(root):
@@ -95,3 +95,9 @@ def test_misregistered_area_is_refused(workspace, monkeypatch):
     with pytest.raises(ProtectedPathError, match="受保护"):
         build_plan(all_areas=True)
     assert snapshot(workspace) == before
+
+
+def test_describe_scope_in_plain_words(workspace):
+    """范围写成人话：按数据集清理写出数据集名，全部清理写“全部生成区”。"""
+    assert describe_scope(build_plan(dataset="helmet").scope) == "数据集 helmet"
+    assert describe_scope(build_plan(all_areas=True).scope) == "全部生成区"

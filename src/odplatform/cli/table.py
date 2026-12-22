@@ -1,7 +1,7 @@
-"""命令行的表格输出：中英文混排时按显示宽度对齐。
+"""命令行的表格输出：中英文混排时按显示宽度对齐，字节数写成便于阅读的大小。
 
 终端里汉字等全角字符占两格，按字符个数补空格，中文表头和英文内容就会错位。
-需要输出表格的命令（例如 odp runs list）都用这里的函数排版，不要各写一份。
+需要输出表格或列出大小的命令（例如 odp runs list、odp reset）都用这里的函数排版，不要各写一份。
 """
 
 import unicodedata
@@ -40,3 +40,13 @@ def format_table(header: list[str], rows: list[list[str]]) -> list[str]:
         ).rstrip()
         for row in table
     ]
+
+
+def human_size(n: int) -> str:
+    """字节数换成便于阅读的写法，按 1024 进位：1536 -> "1.5 KB"，不到 1 KB 的写整数。"""
+    value = float(n)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024:
+            return f"{n} B" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} TB"

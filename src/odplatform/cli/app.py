@@ -25,7 +25,7 @@ LAZY_COMMANDS: dict[str, str] = {
     "init": "odplatform.cli.init_cmd:init_cmd",
     "runs": "odplatform.cli.runs_cmd:runs",
     "reset": "odplatform.cli.reset_cmd:reset_cmd",
-    "trash": "odplatform.cli.reset_cmd:trash_group",
+    "trash": "odplatform.cli.trash_cmd:trash_group",
 }
 
 
@@ -89,8 +89,8 @@ def show_error(exc: OdpError) -> None:
 @click.version_option(
     __version__, "-V", "--version", prog_name="odp", message="%(prog)s %(version)s"
 )
-@click.option("-v", "--verbose", count=True, help="显示更多过程信息(可以叠加，如-vv")
-@click.option("-q", "--quiet", is_flag=True, help="只显示警告和错误")
+@click.option("-v", "--verbose", count=True, help="显示更多过程信息（可叠加，如 -vv）。")
+@click.option("-q", "--quiet", is_flag=True, help="只显示警告和错误。")
 def cli(verbose: int, quiet: bool) -> None:
     """ODPlatform 命令行：通用视觉平台。"""
-    setup_logging(-1 if quit else verbose)  # 日志只在这里配置一次
+    setup_logging(-1 if quiet else verbose)  # 日志只在这里配置一次

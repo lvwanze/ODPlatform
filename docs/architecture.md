@@ -76,5 +76,20 @@ move_to_trash     ① 写清单 manifest.json   ② 逐项改名移入 .odp/tras
 odp trash list / restore / empty    查看；恢复（合并，同名不覆盖）；永久删除（默认 dry-run）
 ```
 
+模块 `odplatform.reset` 里按职责分文件（[ADR 0012](adr/0012-reset-and-trash.md)）：
+
+| 文件 | 回答的问题 | 依赖 |
+| --- | --- | --- |
+| `plan.py` | 清理会动哪些东西（dry-run，只读不写） | `errors` |
+| `trash.py` | 回收区里的一批是什么样子：目录布局、清单读写、查看、查找、搬动 | `plan`、`history` |
+| `clean.py` | 怎样按计划移入回收区，出错时怎样回滚 | `plan`、`trash`、`history`、`errors` |
+| `restore.py` | 怎样放回原处、与新内容合并 | `trash`、`history`、`errors` |
+| `empty.py` | 怎样永久删除较早的批次（整个模块里唯一真正删除用户内容的地方） | `trash`、`history`、`errors` |
+| `history.py` | 操作历史怎么记 | 基础层 |
+| `errors.py` | 属于整个模块的错误 | 基础层 |
+
+三种操作 `clean`、`restore`、`empty` 互不依赖；内容在工作区和回收区之间的每一次搬动都走 `trash.move_entry`。
+命令行 `cli/reset_cmd.py`（`odp reset`）与 `cli/trash_cmd.py`（`odp trash`）各占一个文件。
+
 - 清理、恢复、清空不是运行，记录追加到 `.odp/history.jsonl`，每行包含时间、用户、动作、命令、范围、结果。
 - 回收区批次的状态：`moving`（正在移入；停在这里说明进程被强制结束）、`done`（已移入）、`partial`（恢复过，有冲突项留下）。

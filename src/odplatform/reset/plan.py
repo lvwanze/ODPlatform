@@ -110,6 +110,17 @@ def build_plan(*, dataset: str | None = None, all_areas: bool = False) -> Plan:
     return Plan(scope=scope, items=tuple(sorted(items, key=lambda item: item.rel)))
 
 
+def describe_scope(scope: str) -> str:
+    """把计划里的范围写成人话："dataset:helmet" -> "数据集 helmet"，"all" -> "全部生成区"。
+
+    范围的写法由 build_plan 决定，清单和操作历史里存的也是这个写法。翻成人话的函数和它放在一起：
+    写法要是改了，只改这一个文件；命令行只调用这个函数，不自己解析范围字符串。
+    """
+    if scope.startswith("dataset:"):
+        return f"数据集 {scope.removeprefix('dataset:')}"
+    return "全部生成区"
+
+
 def _children(folder: Path) -> list[Path]:
     """区域目录里的直接子项，按名字排序；区域目录不存在时为空。"""
     if not folder.is_dir():

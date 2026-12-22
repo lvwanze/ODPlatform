@@ -37,7 +37,7 @@ AI 助手开始工作前会读取本文件，所以规则要写得具体、可�
 5. 不加文件头注释（作者、日期、修改记录、文件路径）：这些信息由 git 记录，手写的很快会过时。文件开头只写一段模块文档字符串，说明这个文件负责什么。
 6. 唯一的命令入口是 `odp`，新功能以子命令形式加在它下面，不另建命令。命令行代码只负责接收参数、调用功能、输出结果，不写业务逻辑。
 7. 用户能自己处理的错误，抛 `OdpError` 的子类，写清说明（发生了什么）和提示（怎么改）。业务代码里不调用 `sys.exit`，失败一律用异常表达。
-8. 路径一律通过 `odplatform.common.paths` 取得（`get_workspace()`、`area_dir()`、`runs_dir()` 等），不写 `Path("runs/...")` 这样的相对路径，也不自己拼工作区里的目录。新子命令写在 `src/odplatform/cli/` 下，在 `cli/app.py` 的 `LAZY_COMMANDS` 中登记（按需导入）。
+8. 路径一律通过 `odplatform.common.paths` 取得（`get_workspace()`、`area_dir()`、`runs_dir()` 等），不写 `Path("runs/...")` 这样的相对路径，也不自己拼工作区里的目录。新子命令写在 `src/odplatform/cli/` 下，一个顶层命令一个文件 `<命令>_cmd.py`（几个命令调用同一个功能模块时也分开写），在 `cli/app.py` 的 `LAZY_COMMANDS` 中登记（按需导入）。
 9. 依赖方向：命令行 → 功能模块 → 基础层 `odplatform.common`。基础层只依赖自己（和根包 `odplatform`），不依赖命令行；只有命令行自己可以导入命令行。`tests/test_architecture.py` 会检查。导入一律写绝对导入（`from odplatform.common.errors import ...`），不写 `from . import`、`from .. import`：架构测试按模块的完整名字判断方向，相对导入由 ruff 拦下。
    - 功能模块（如 `odplatform.reset`）是 `odplatform` 下的子包，只依赖基础层，不依赖命令行。面向用户、有自己命令和规则的功能放进功能模块；只有“不含视觉知识、并且现在就有别的模块要用”的工具才放进基础层。
    - 功能模块自己的错误类型定义在功能模块里（继承 `OdpError`），不放进 `common/errors.py`：基础层不能知道上层有哪些功能。

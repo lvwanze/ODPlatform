@@ -6,7 +6,8 @@ import pytest
 
 from odplatform.common import paths
 from odplatform.common.errors import InvalidNameError
-from odplatform.reset.plan import ProtectedPathError, build_plan
+from odplatform.reset.errors import ProtectedPathError
+from odplatform.reset.plan import build_plan
 
 
 def snapshot(root):

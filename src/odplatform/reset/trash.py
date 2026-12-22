@@ -16,14 +16,10 @@
 
 恢复（restore）时与原位置的新内容合并：原位置没有的放回去，同名的不覆盖，留在回收区里报告给用户。
 只有清空（empty_trash）会真正删除，而且只删除用户确认过的、足够旧的批次。
-
-清理不是一次“运行”：它维护的是工作区本身，会移动 runs/ 里的东西。如果把它的记录放在 runs/ 里，
-清理 runs/ 时就会把自己的记录一起移走。所以它的记录写进平台元数据目录：.odp/history.jsonl。
 """
 
 from __future__ import annotations
 
-import getpass
 import logging
 import os
 import shutil
@@ -35,20 +31,18 @@ from pathlib import Path
 from typing import Any
 
 from odplatform.common.errors import FileFormatError, OdpError
-from odplatform.common.fileio import append_jsonl, read_json, write_json
+from odplatform.common.fileio import read_json, write_json
 from odplatform.common.naming import is_run_id, new_run_id
-from odplatform.common.paths import get_workspace, history_file, protected_reason, trash_dir
-from odplatform.reset.plan import Plan, ProtectedPathError
+from odplatform.common.paths import get_workspace, protected_reason, trash_dir
+from odplatform.reset import history
+from odplatform.reset.errors import ProtectedPathError, TrashError
+from odplatform.reset.plan import Plan
 
 logger = logging.getLogger(__name__)
 
 MANIFEST = "manifest.json"  # 每一批的清单
 FILES = "files"  # 每一批里存放移入内容的子目录
 DELETING = ".deleting"  # 正在永久删除的批次，目录名先加上这个后缀
-
-
-class TrashError(OdpError):
-    """移入回收区的过程中出错。"""
 
 
 class TrashNotFoundError(OdpError):
@@ -146,7 +140,7 @@ def move_to_trash(plan: Plan, *, command: str) -> TrashBatch:
             "id": batch_id,
             "command": command,
             "scope": plan.scope,
-            "created_at": _now(),
+            "created_at": history.timestamp(),
             "status": "moving",
             "items": [
                 {"area": i.area, "rel": i.rel, "files": i.files, "size": i.size, "state": "pending"}
@@ -169,7 +163,7 @@ def move_to_trash(plan: Plan, *, command: str) -> TrashBatch:
             batch._save()  # 每移完一项就更新清单，清单始终反映真实进度
     except BaseException as exc:  # 用 BaseException：Ctrl+C（KeyboardInterrupt）也要回滚
         all_back = _roll_back(batch, root)
-        _record(
+        history.record(
             "reset",
             command=command,
             scope=plan.scope,
@@ -193,7 +187,7 @@ def move_to_trash(plan: Plan, *, command: str) -> TrashBatch:
 
     batch.info["status"] = "done"
     batch._save()
-    _record(
+    history.record(
         "reset",
         command=command,
         scope=plan.scope,
@@ -325,7 +319,7 @@ def restore(key: str, *, command: str) -> RestoreResult:
         batch._save()
     else:
         shutil.rmtree(batch.dir)  # 内容都放回去了，只剩清单和空目录
-    _record(
+    history.record(
         "restore",
         command=command,
         trash_id=batch.id,
@@ -407,7 +401,7 @@ def empty_trash(batches: list[TrashBatch], *, command: str) -> int:
     for leftover in sorted(trash_dir().glob(f"*{DELETING}")):  # 上次删到一半留下的
         _delete_tree(leftover)
         logger.info("已删除上次没删完的残留：%s", leftover.name)
-    _record(
+    history.record(
         "empty",
         command=command,
         trash_ids=[b.id for b in batches],
@@ -480,21 +474,3 @@ def _move(source: Path, target: Path) -> None:
     单独写成一个函数，测试可以替换它来模拟“移动到一半失败”。
     """
     source.replace(target)
-
-
-def _record(action: str, **fields: Any) -> None:
-    """往操作历史追加一行：什么时间、谁、做了什么。只追加，不改写。"""
-    append_jsonl(history_file(), {"time": _now(), "user": _user(), "action": action, **fields})
-
-
-def _now() -> str:
-    """带时区的当前时间，精确到秒，例如 2026-12-14T10:30:12+08:00。"""
-    return datetime.now().astimezone().isoformat(timespec="seconds")
-
-
-def _user() -> str:
-    """当前操作系统的用户名；取不到时（比如某些容器里）记为 "unknown"。"""
-    try:
-        return getpass.getuser()
-    except (OSError, KeyError):  # 没有用户名环境变量、用户数据库里也查不到
-        return "unknown"

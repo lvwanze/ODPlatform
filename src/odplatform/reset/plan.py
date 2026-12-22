@@ -15,13 +15,9 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from odplatform.common.errors import OdpError
 from odplatform.common.naming import check_name
 from odplatform.common.paths import AREAS, Area, get_workspace, protected_reason
-
-
-class ProtectedPathError(OdpError):
-    """清理或恢复的范围里出现了受保护的路径，操作被拒绝。"""
+from odplatform.reset.errors import ProtectedPathError
 
 
 @dataclass(frozen=True)

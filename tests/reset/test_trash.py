@@ -10,9 +10,9 @@ import pytest
 from odplatform.common import paths
 from odplatform.common.fileio import read_json, read_jsonl, write_json
 from odplatform.reset import trash
-from odplatform.reset.plan import ProtectedPathError, build_plan
+from odplatform.reset.errors import ProtectedPathError, TrashError
+from odplatform.reset.plan import build_plan
 from odplatform.reset.trash import (
-    TrashError,
     TrashNotFoundError,
     empty_trash,
     list_trash,

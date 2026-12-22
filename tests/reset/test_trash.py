@@ -54,14 +54,43 @@ def test_stored_keeps_the_relative_path(workspace, make_run):
     assert batch.stored("runs/helmet") == batch.dir / trash.FILES / "runs" / "helmet"
 
 
-def test_move_entry_is_a_rename_not_a_copy(workspace, make_run):
-    """同一块磁盘上，搬动只是改名：还是原来那个文件（编号不变），没有复制数据。"""
+def test_move_entry_renames_and_never_overwrites(workspace, make_run):
+    """搬动只是改名：还是原来那个文件（编号不变），没有复制数据；目标已经存在时报错，两边都不动。"""
     weights = make_run("helmet") / "weights" / "best.pt"
     inode = weights.stat().st_ino
     target = workspace / ".odp" / "moved.pt"
     trash.move_entry(weights, target)
     assert not weights.exists()
     assert target.stat().st_ino == inode
+    other = workspace / ".odp" / "other.pt"
+    other.write_bytes(b"x")
+    with pytest.raises(FileExistsError):
+        trash.move_entry(other, target)
+    assert other.read_bytes() == b"x"
+    assert target.stat().st_ino == inode
+
+
+# ---------------------------------------------------------------- 第 7 步：删掉放空的批次
+def test_discard_removes_an_emptied_batch(workspace, make_run):
+    """内容都放回去之后，只剩清单和空目录：discard 把这一批删干净。"""
+    make_run("helmet")
+    batch = trash.create_batch(build_plan(dataset="helmet"), command="test")
+    batch.stored("runs/helmet").parent.mkdir(parents=True)  # 移动时建出的空目录 files/runs/
+    batch.discard()
+    assert not batch.dir.exists()
+
+
+def test_discard_refuses_when_content_remains(workspace, make_run):
+    """还有内容没放回去：discard 报错，内容和清单都还在，这一批仍然认得出来。"""
+    make_run("helmet")
+    batch = trash.create_batch(build_plan(dataset="helmet"), command="test")
+    left = batch.stored("runs/helmet/notes.txt")
+    left.parent.mkdir(parents=True)
+    left.write_text("还在", encoding="utf-8")
+    with pytest.raises(OSError):
+        batch.discard()
+    assert left.read_text(encoding="utf-8") == "还在"
+    assert (batch.dir / trash.MANIFEST).is_file()
 
 
 def test_items_move_into_trash_keeping_relative_paths(workspace, make_run):

@@ -140,6 +140,21 @@ class TrashBatch:
         """把清单写回磁盘。走原子写入：断电也不会留下半份清单。"""
         write_json(self.dir / MANIFEST, self.info)
 
+    def discard(self) -> None:
+        """内容都已放回原处之后，删掉这一批剩下的空目录和清单。
+
+        目录用 rmdir 自下而上逐层删除：rmdir 只能删空目录，万一还有内容没放回去，它会报错，
+        而不是把内容一起删掉。Path.walk 不进入软链接指向的目录，链接本身留在原地，同样会让 rmdir 报错。
+        清单最后才删：中途报错时，这一批仍然认得出来。
+
+        Raises:
+            OSError: 这一批里还有内容。
+        """
+        for folder, _dirs, _files in (self.dir / FILES).walk(top_down=False):
+            folder.rmdir()
+        (self.dir / MANIFEST).unlink()
+        self.dir.rmdir()
+
 
 def create_batch(plan: Plan, *, command: str) -> TrashBatch:
     """为一次清理在回收区里建一批，并把清单写到磁盘。
@@ -375,7 +390,7 @@ def restore(key: str, *, command: str) -> RestoreResult:
         batch.set_status(BatchStatus.PARTIAL)
         batch.save()
     else:
-        shutil.rmtree(batch.dir)  # 内容都放回去了，只剩清单和空目录
+        batch.discard()  # 内容都放回去了，只剩清单和空目录
     history.record(
         "restore",
         command=command,
@@ -519,7 +534,7 @@ def _roll_back(batch: TrashBatch, root: Path) -> bool:
             all_back = False
             logger.warning("放回失败：%s", item["rel"], exc_info=True)
     if all_back:
-        shutil.rmtree(batch.dir)
+        batch.discard()
     else:
         batch.save()
     return all_back
@@ -532,14 +547,20 @@ def move_entry(source: Path, target: Path) -> None:
     审查时一眼就能看清，测试也靠替换它来模拟“移动到一半失败”。调用方要写 ``trash.move_entry(...)``，
     通过模块取函数，测试替换才生效。
 
+    目标已经存在时报错，绝不覆盖：Path.replace 遇到同名文件会直接把它替换掉，而回收区的规矩是
+    “不丢用户的东西”。这条守在唯一的出口上，移入、回滚、恢复都受它保护。
+
     用 Path.replace（底层是 os.replace），不用 shutil.move：跨磁盘时 shutil.move 会悄悄变成
     “复制再删除”，又慢又可能写满磁盘；Path.replace 会直接报错，由调用方收拾。
 
     Args:
         source: 要搬的文件或目录。
-        target: 搬到哪里，它的上级目录必须已经存在。
+        target: 搬到哪里，它的上级目录必须已经存在，它本身必须不存在。
 
     Raises:
+        FileExistsError: 目标已经存在（包括断掉的软链接）。
         OSError: 文件被占用、没有权限、跨磁盘等。
     """
+    if os.path.lexists(target):  # lexists：断掉的软链接也算存在，同样不能覆盖
+        raise FileExistsError(f"{target} 已经存在，不覆盖")
     source.replace(target)
